@@ -1,0 +1,20 @@
+# Secrets and local configuration
+.env
+envs/
+
+# Local data and databases
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

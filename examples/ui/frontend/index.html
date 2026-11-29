@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>marma console</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <span class="name">marma</span>
+        <span class="tag">console</span>
+      </div>
+      <div id="config" class="muted"></div>
+    </header>
+
+    <main class="layout">
+      <aside class="card scope-card">
+        <h3>Scope</h3>
+        <label>tenant_id <input id="scope-tenant" /></label>
+        <label>user_id <input id="scope-user" placeholder="optional" /></label>
+        <label>app_id <input id="scope-app" placeholder="optional" /></label>
+        <label>namespace <input id="scope-namespace" /></label>
+        <p class="muted small">Saved in this browser. Every action uses this scope.</p>
+      </aside>
+
+      <section class="content">
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="advise">Advise</button>
+          <button class="tab" data-tab="recall">Recall</button>
+          <button class="tab" data-tab="remember">Remember</button>
+          <button class="tab" data-tab="event">Event</button>
+          <button class="tab" data-tab="memories">Memories</button>
+          <button class="tab" data-tab="maintenance">Maintenance</button>
+        </nav>
+
+        <div class="panel active" id="tab-advise">
+          <form id="advise-form" class="card">
+            <h3>What should I do in this situation?</h3>
+            <p class="muted small">
+              Recalls matching lessons and synthesizes a recommendation from them.
+            </p>
+            <textarea name="situation" rows="3">booking a flight to Lisbon for a work trip</textarea>
+            <div class="row">
+              <label>limit <input type="number" name="limit" value="5" min="1" max="20" /></label>
+              <button type="submit" class="primary">Get recommendation</button>
+            </div>
+          </form>
+          <div id="advise-result"></div>
+        </div>
+
+        <div class="panel" id="tab-recall">
+          <form id="recall-form" class="card">
+            <h3>Recall lessons</h3>
+            <input name="query" value="expense reimbursement for a flight" class="wide" />
+            <div class="row">
+              <label>limit <input type="number" name="limit" value="5" min="1" max="20" /></label>
+              <button type="submit" class="primary">Recall</button>
+            </div>
+          </form>
+          <div id="recall-result"></div>
+        </div>
+
+        <div class="panel" id="tab-remember">
+          <form id="remember-form" class="card">
+            <h3>Remember a fact or experience</h3>
+            <textarea name="text" rows="4">Refunds over $500 need manager approval before they are issued.</textarea>
+            <div class="row">
+              <button type="submit" class="primary">Remember</button>
+            </div>
+          </form>
+          <div class="card">
+            <h3>Sample memories</h3>
+            <p class="muted small">Click one to load it into the box above.</p>
+            <div id="samples" class="chips"></div>
+          </div>
+          <div id="remember-result"></div>
+        </div>
+
+        <div class="panel" id="tab-event">
+          <form id="event-form" class="card">
+            <h3>Calendar event</h3>
+            <p class="muted small">
+              Use it to save memories from the event, or to ask for advice about it. Time is
+              not used yet.
+            </p>
+            <label class="block">title <input name="title" value="Client visit to Lisbon" class="wide" /></label>
+            <label class="block">description
+              <textarea name="description" rows="3">Bring the demo laptop and confirm hotel check-in.</textarea>
+            </label>
+            <div class="row">
+              <label>location <input name="location" value="Lisbon" class="wide-inline" /></label>
+              <label>attendees <input name="attendees" value="Maria, Ravi" class="wide-inline" /></label>
+            </div>
+            <div class="row">
+              <label>event_type <input name="event_type" value="calendar" /></label>
+              <button type="submit" name="mode" value="save" class="primary">Save as memories</button>
+              <button type="submit" name="mode" value="advise">Get advice for this event</button>
+            </div>
+          </form>
+          <div id="event-result"></div>
+        </div>
+
+        <div class="panel" id="tab-memories">
+          <div class="card">
+            <div class="row between">
+              <h3>Stored memories</h3>
+              <button id="refresh-memories" type="button">Refresh</button>
+            </div>
+            <div id="memories-table"></div>
+          </div>
+        </div>
+
+        <div class="panel" id="tab-maintenance">
+          <div class="card">
+            <h3>Maintenance</h3>
+            <p class="muted small">
+              Consolidate expires, merges, and decays memories. Prune deletes old expired or
+              superseded records.
+            </p>
+            <div class="row">
+              <button id="consolidate" type="button" class="primary">Consolidate</button>
+              <button id="prune" type="button">Prune</button>
+            </div>
+          </div>
+          <div id="maintenance-result"></div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

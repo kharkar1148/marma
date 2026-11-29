@@ -1,0 +1,99 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from marma.errors import ConfigurationError, MarmaError
+from marma.models import Horizon, Scope, WisdomRecord
+from marma.stores.sqlite import SQLiteStore
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+SCOPE = Scope(tenant_id="t1", user_id="u1", app_id=None)
+
+
+def make_record(**overrides: object) -> WisdomRecord:
+    values: dict[str, object] = {
+        "scope": SCOPE,
+        "trigger_condition": "deploy fails on staging",
+        "lesson": "run migrations first",
+        "salience": 0.7,
+        "created_at": NOW,
+        "updated_at": NOW,
+    }
+    values.update(overrides)
+    return WisdomRecord.model_validate(values)
+
+
+def open_store(path: Path, *, model: str = "m1", dimensions: int = 2) -> SQLiteStore:
+    return SQLiteStore(path, embedding_model=model, dimensions=dimensions)
+
+
+async def test_data_survives_reopen(tmp_path: Path) -> None:
+    path = tmp_path / "marma.db"
+    store = open_store(path)
+    record = make_record(
+        horizon=Horizon.SHORT_TERM,
+        expires_at=NOW + timedelta(hours=1),
+        reinforcement_count=3,
+        last_reinforced_at=NOW,
+    )
+    await store.add(record, [0.6, 0.8])
+    store.close()
+
+    reopened = open_store(path)
+    assert await reopened.get(record.id) == record
+    hits = await reopened.vector_search(SCOPE, [0.6, 0.8], limit=1)
+    assert hits[0][0].id == record.id
+    assert hits[0][1] > 0.99
+    reopened.close()
+
+
+async def test_null_scope_fields_match_exactly(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    with_user = make_record(scope=Scope(tenant_id="t1", user_id="u1"))
+    without_user = make_record(scope=Scope(tenant_id="t1"))
+    await store.add(with_user, [1.0, 0.0])
+    await store.add(without_user, [1.0, 0.0])
+
+    assert [r.id for r in await store.list_active(Scope(tenant_id="t1"))] == [without_user.id]
+    assert [r.id for r in await store.list_active(Scope(tenant_id="t1", user_id="u1"))] == [
+        with_user.id
+    ]
+    store.close()
+
+
+async def test_embedding_dimension_mismatch_is_rejected(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db", dimensions=2)
+    with pytest.raises(MarmaError, match="length 2"):
+        await store.add(make_record(), [1.0, 0.0, 0.0])
+    store.close()
+
+
+async def test_changing_embedding_model_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "marma.db"
+    open_store(path, model="m1").close()
+    with pytest.raises(ConfigurationError, match="embedding_model"):
+        open_store(path, model="m2")
+
+
+async def test_changing_dimensions_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "marma.db"
+    open_store(path, dimensions=2).close()
+    with pytest.raises(ConfigurationError, match="dimensions"):
+        open_store(path, dimensions=8)
+
+
+async def test_update_missing_record_raises(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    with pytest.raises(KeyError):
+        await store.update(make_record())
+    store.close()
+
+
+async def test_text_search_uses_stemming(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    record = make_record(lesson="run the migrations first")
+    await store.add(record, [1.0, 0.0])
+    hits = await store.text_search(SCOPE, "migration", limit=5)
+    assert [hit.id for hit, _ in hits] == [record.id]
+    store.close()
