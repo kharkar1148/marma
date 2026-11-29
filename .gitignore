@@ -12,9 +12,12 @@ data/
 __pycache__/
 *.py[cod]
 .venv/
+.vscode/
 dist/
 build/
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.DS_Store
+
