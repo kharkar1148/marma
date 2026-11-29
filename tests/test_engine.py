@@ -239,3 +239,109 @@ async def test_ingest_event_flows_through_extraction() -> None:
     user_message = llm.messages[0][1]["content"]
     assert "deploy_failed" in user_message
     assert "env=staging" in user_message
+
+
+async def test_list_memories_returns_active_records_for_scope() -> None:
+    store = InMemoryStore()
+    mine = await seed(store, lesson="mine")
+    await seed(store, scope=OTHER_SCOPE, lesson="theirs")
+    engine = make_engine(store, FakeLLM())
+
+    records = await engine.list_memories(SCOPE)
+
+    assert [record.id for record in records] == [mine.id]
+
+
+async def test_list_memories_skips_expired_records() -> None:
+    store = InMemoryStore()
+    await seed(store, expires_at=NOW - timedelta(seconds=1))
+    engine = make_engine(store, FakeLLM())
+
+    assert await engine.list_memories(SCOPE) == []
+
+
+async def test_forget_deletes_only_records_owned_by_scope() -> None:
+    store = InMemoryStore()
+    mine = await seed(store)
+    theirs = await seed(store, scope=OTHER_SCOPE)
+    engine = make_engine(store, FakeLLM())
+
+    deleted = await engine.forget(SCOPE, [mine.id, theirs.id])
+
+    assert deleted == 1
+    assert await store.get(mine.id) is None
+    assert await store.get(theirs.id) is not None
+
+
+async def test_update_memory_changes_text_and_reembeds_trigger() -> None:
+    store = InMemoryStore()
+    record = await seed(store)
+    embedder = FakeEmbedder({TRIGGER: [1.0, 0.0, 0.0], "new trigger": [0.0, 1.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=FakeLLM(), embedder=embedder, clock=lambda: NOW)
+
+    updated = await engine.update_memory(
+        SCOPE, record.id, trigger_condition="new trigger", lesson="new lesson"
+    )
+
+    assert updated is not None
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.trigger_condition == "new trigger"
+    assert stored.lesson == "new lesson"
+    candidates = await store.vector_search(SCOPE, [0.0, 1.0, 0.0], 1)
+    assert candidates[0][0].id == record.id
+
+
+async def test_update_memory_keeps_unchanged_fields() -> None:
+    store = InMemoryStore()
+    record = await seed(store, lesson="old lesson")
+    engine = make_engine(store, FakeLLM())
+
+    await engine.update_memory(SCOPE, record.id, lesson="edited lesson")
+
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.trigger_condition == TRIGGER
+    assert stored.lesson == "edited lesson"
+
+
+async def test_update_memory_ignores_other_scopes() -> None:
+    store = InMemoryStore()
+    record = await seed(store, scope=OTHER_SCOPE, lesson="theirs")
+    engine = make_engine(store, FakeLLM())
+
+    result = await engine.update_memory(SCOPE, record.id, lesson="hijacked")
+
+    assert result is None
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.lesson == "theirs"
+
+
+async def test_store_memory_saves_text_verbatim_without_llm() -> None:
+    store = InMemoryStore()
+    llm = FakeLLM()
+    embedder = FakeEmbedder({"Keep dining out under 150": [1.0, 0.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=llm, embedder=embedder, clock=lambda: NOW)
+
+    record = await engine.store_memory(SCOPE, "Keep dining out under 150")
+
+    assert llm.calls == []
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.lesson == "Keep dining out under 150"
+    assert stored.trigger_condition == "Keep dining out under 150"
+    assert stored.salience == 1.0
+    assert stored.scope == SCOPE
+
+
+async def test_store_memory_uses_given_trigger() -> None:
+    store = InMemoryStore()
+    embedder = FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=FakeLLM(), embedder=embedder, clock=lambda: NOW)
+
+    record = await engine.store_memory(
+        SCOPE, "Keep dining out under 150", trigger_condition="budgeting"
+    )
+
+    assert record.trigger_condition == "budgeting"

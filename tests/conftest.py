@@ -21,4 +21,4 @@ async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator
         dimensions=TEST_DIMENSIONS,
     )
     yield sqlite_store
-    sqlite_store.close()
+    await sqlite_store.close()

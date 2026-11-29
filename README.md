@@ -4,11 +4,17 @@ A framework-agnostic Python memory engine. `marma` turns app events and chat int
 
 ## Install
 
+`marma` is not on PyPI yet. Install it from a local checkout:
+
 ```bash
-poetry add marma
+# Poetry, in your application's project
+poetry add /path/to/marma
+
+# or pip
+pip install /path/to/marma
 ```
 
-Requires Python 3.13+.
+Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `OPENAI_API_KEY`.
 
 ## Configure
 
@@ -44,13 +50,110 @@ async def main() -> None:
     hits = await engine.recall(scope, "customer wants a large refund")
     print(format_recall(hits))  # paste into a system prompt
 
-    engine.close()
+    await engine.close()
 
 
 asyncio.run(main())
 ```
 
 `format_recall` returns an empty string when nothing matches, so it's safe to append unconditionally. Pass `style="markdown"` for a Markdown block instead of XML.
+
+## Using marma in your app
+
+Create the engine once per process, and set `OPENAI_API_KEY` in the environment before the app starts.
+
+### Async app (FastAPI, Starlette, aiohttp)
+
+Await the engine methods directly in your handlers:
+
+```python
+# memory.py
+from marma import create_engine
+
+engine = create_engine()  # reads OPENAI_API_KEY and MARMA_* from the environment
+```
+
+```python
+# in a request handler
+from marma import Scope, format_recall
+from memory import engine
+
+async def chat(user_id: str, message: str) -> str:
+    scope = Scope(tenant_id="acme", user_id=user_id, app_id="support-bot")
+
+    hits = await engine.recall(scope, message, limit=5)
+    system_prompt = base_prompt + "\n\n" + format_recall(hits)
+
+    reply = await call_llm(system_prompt, message)  # your LLM call
+
+    # Only remember outcomes worth learning, not every message:
+    # await engine.remember(scope, "Refund approved after manager review.")
+    return reply
+```
+
+Stop the engine when the app shuts down:
+
+```python
+await engine.close()
+```
+
+### Sync app (Flask, Django, scripts)
+
+Run one event loop in a background thread, and submit coroutines to it:
+
+```python
+# marma_client.py
+import asyncio
+import threading
+
+from marma import Scope, create_engine, format_recall
+
+engine = create_engine()
+
+_loop = asyncio.new_event_loop()
+threading.Thread(target=_loop.run_forever, daemon=True).start()
+
+
+def _run(coro):
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result()
+
+
+def recall_block(scope: Scope, query: str) -> str:
+    return format_recall(_run(engine.recall(scope, query, limit=5)))
+
+
+def remember(scope: Scope, text: str):
+    return _run(engine.remember(scope, text))
+
+
+def maintain(scope: Scope):
+    return _run(engine.consolidate(scope)), _run(engine.prune(scope))
+```
+
+```python
+# in a request handler
+from flask import request
+import marma_client as memory
+from marma import Scope
+
+@app.post("/chat")
+def chat():
+    scope = Scope(tenant_id="acme", user_id=request.headers["X-User-Id"], app_id="support-bot")
+    message = request.json["message"]
+
+    system_prompt = base_prompt + "\n\n" + memory.recall_block(scope, message)
+    reply = call_llm(system_prompt, message)  # your LLM call
+
+    # Only remember outcomes worth learning, not every message:
+    # memory.remember(scope, "Refund approved after manager review.")
+    return {"reply": reply}
+```
+
+Notes for sync apps:
+
+- Don't use `--preload` with Gunicorn. The background thread must start in each worker, not before the fork.
+- `remember` makes LLM calls and can take a second or more. If the request can't wait, move it to a background job.
+- Run `maintain(scope)` on a schedule, such as a daily cron job.
 
 ## Events
 

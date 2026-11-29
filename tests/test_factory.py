@@ -48,7 +48,7 @@ def fake_providers() -> tuple[FakeLLM, FakeEmbedder]:
     return llm, embedder
 
 
-def test_create_engine_returns_engine_and_creates_database(
+async def test_create_engine_returns_engine_and_creates_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MARMA_LLM_API_KEY", "llm-key")
@@ -60,7 +60,7 @@ def test_create_engine_returns_engine_and_creates_database(
         assert isinstance(engine, MarmaEngine)
         assert db_path.exists()
     finally:
-        engine.close()
+        await engine.close()
 
 
 def test_missing_llm_key_is_reported(tmp_path: Path) -> None:
@@ -75,7 +75,7 @@ async def test_end_to_end_with_persistence(tmp_path: Path) -> None:
     engine = create_engine(MarmaSettings(), db_path=db_path, llm=llm, embedder=embedder)
     result = await engine.remember(SCOPE, TEXT)
     assert len(result.added) == 1
-    engine.close()
+    await engine.close()
 
     reopened = create_engine(MarmaSettings(), db_path=db_path, llm=llm, embedder=embedder)
     try:
@@ -88,13 +88,14 @@ async def test_end_to_end_with_persistence(tmp_path: Path) -> None:
         assert report.expired == []
         assert await reopened.prune(SCOPE) == 0
     finally:
-        reopened.close()
+        await reopened.close()
 
 
-def test_reopening_with_different_embedding_model_is_rejected(tmp_path: Path) -> None:
+async def test_reopening_with_different_embedding_model_is_rejected(tmp_path: Path) -> None:
     db_path = tmp_path / "marma.db"
     llm, embedder = fake_providers()
-    create_engine(MarmaSettings(), db_path=db_path, llm=llm, embedder=embedder).close()
+    first = create_engine(MarmaSettings(), db_path=db_path, llm=llm, embedder=embedder)
+    await first.close()
 
     other_settings = MarmaSettings(embedding_model="text-embedding-3-large")
     with pytest.raises(ConfigurationError, match="embedding_model"):

@@ -9,6 +9,8 @@ dependencies = [
     "pydantic-settings>=2.6",
     "numpy>=2.1",
     "openai>=1.60",
+    "sqlalchemy[asyncio] (>=2.1.9,<3.0.0)",
+    "aiosqlite (>=0.22.1,<0.23.0)",
 ]
 
 [dependency-groups]

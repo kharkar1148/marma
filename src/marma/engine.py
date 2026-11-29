@@ -64,8 +64,8 @@ class MarmaEngine:
         self._maintenance = maintenance or MaintenanceConfig()
         self._clock = clock
 
-    def close(self) -> None:
-        self._store.close()
+    async def close(self) -> None:
+        await self._store.close()
 
     async def advise(self, scope: Scope, situation: str, limit: int = 5) -> Recommendation | None:
         hits = await self.recall(scope, situation, limit=limit)
@@ -82,6 +82,62 @@ class MarmaEngine:
         return await maintenance.prune(
             self._store, now=self._clock(), config=self._maintenance, scope=scope
         )
+
+    async def list_memories(self, scope: Scope) -> list[WisdomRecord]:
+        now = self._clock()
+        records = await self._store.list_active(scope)
+        return [record for record in records if not _is_expired(record, now)]
+
+    async def forget(self, scope: Scope, record_ids: Sequence[str]) -> int:
+        owned: list[str] = []
+        for record_id in record_ids:
+            record = await self._store.get(record_id)
+            if record is not None and record.scope == scope:
+                owned.append(record_id)
+        await self._store.delete(owned)
+        return len(owned)
+
+    async def store_memory(
+        self,
+        scope: Scope,
+        lesson: str,
+        *,
+        trigger_condition: str | None = None,
+    ) -> WisdomRecord:
+        candidate = WisdomCandidate(
+            trigger_condition=trigger_condition or lesson,
+            lesson=lesson,
+            salience=1.0,
+        )
+        record = _new_record(scope, candidate, self._clock())
+        embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
+        await self._store.add(record, embedding)
+        return record
+
+    async def update_memory(
+        self,
+        scope: Scope,
+        record_id: str,
+        *,
+        trigger_condition: str | None = None,
+        lesson: str | None = None,
+    ) -> WisdomRecord | None:
+        record = await self._store.get(record_id)
+        if record is None or record.scope != scope or record.status != MemoryStatus.ACTIVE:
+            return None
+
+        changes: dict[str, object] = {"updated_at": self._clock()}
+        if trigger_condition is not None:
+            changes["trigger_condition"] = trigger_condition
+        if lesson is not None:
+            changes["lesson"] = lesson
+        updated = record.model_copy(update=changes)
+
+        embedding = None
+        if trigger_condition is not None:
+            embedding = (await self._embedder.embed([trigger_condition]))[0]
+        await self._store.update(updated, embedding)
+        return updated
 
     async def ingest_event(self, event: EventPayload) -> IngestResult:
         if not self._salience.allows_event(event):

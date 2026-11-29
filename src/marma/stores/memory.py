@@ -18,7 +18,7 @@ class InMemoryStore:
         self._records: dict[str, WisdomRecord] = {}
         self._embeddings: dict[str, np.ndarray] = {}
 
-    def close(self) -> None:
+    async def close(self) -> None:
         return None
 
     async def add(self, record: WisdomRecord, embedding: Sequence[float]) -> None:

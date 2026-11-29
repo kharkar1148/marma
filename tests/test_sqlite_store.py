@@ -38,14 +38,14 @@ async def test_data_survives_reopen(tmp_path: Path) -> None:
         last_reinforced_at=NOW,
     )
     await store.add(record, [0.6, 0.8])
-    store.close()
+    await store.close()
 
     reopened = open_store(path)
     assert await reopened.get(record.id) == record
     hits = await reopened.vector_search(SCOPE, [0.6, 0.8], limit=1)
     assert hits[0][0].id == record.id
     assert hits[0][1] > 0.99
-    reopened.close()
+    await reopened.close()
 
 
 async def test_null_scope_fields_match_exactly(tmp_path: Path) -> None:
@@ -59,26 +59,26 @@ async def test_null_scope_fields_match_exactly(tmp_path: Path) -> None:
     assert [r.id for r in await store.list_active(Scope(tenant_id="t1", user_id="u1"))] == [
         with_user.id
     ]
-    store.close()
+    await store.close()
 
 
 async def test_embedding_dimension_mismatch_is_rejected(tmp_path: Path) -> None:
     store = open_store(tmp_path / "marma.db", dimensions=2)
     with pytest.raises(MarmaError, match="length 2"):
         await store.add(make_record(), [1.0, 0.0, 0.0])
-    store.close()
+    await store.close()
 
 
-async def test_changing_embedding_model_is_rejected(tmp_path: Path) -> None:
+def test_changing_embedding_model_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "marma.db"
-    open_store(path, model="m1").close()
+    open_store(path, model="m1")
     with pytest.raises(ConfigurationError, match="embedding_model"):
         open_store(path, model="m2")
 
 
-async def test_changing_dimensions_is_rejected(tmp_path: Path) -> None:
+def test_changing_dimensions_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "marma.db"
-    open_store(path, dimensions=2).close()
+    open_store(path, dimensions=2)
     with pytest.raises(ConfigurationError, match="dimensions"):
         open_store(path, dimensions=8)
 
@@ -87,7 +87,7 @@ async def test_update_missing_record_raises(tmp_path: Path) -> None:
     store = open_store(tmp_path / "marma.db")
     with pytest.raises(KeyError):
         await store.update(make_record())
-    store.close()
+    await store.close()
 
 
 async def test_text_search_uses_stemming(tmp_path: Path) -> None:
@@ -96,4 +96,14 @@ async def test_text_search_uses_stemming(tmp_path: Path) -> None:
     await store.add(record, [1.0, 0.0])
     hits = await store.text_search(SCOPE, "migration", limit=5)
     assert [hit.id for hit, _ in hits] == [record.id]
-    store.close()
+    await store.close()
+
+
+async def test_text_search_treats_input_as_data(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    record = make_record(trigger_condition="x", lesson="safe lesson")
+    await store.add(record, [1.0, 0.0])
+    hostile = "'; DROP TABLE memories; --"
+    assert await store.text_search(SCOPE, hostile, limit=5) == []
+    assert await store.get(record.id) == record
+    await store.close()

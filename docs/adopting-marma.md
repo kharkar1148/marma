@@ -1,0 +1,169 @@
+# Adopting marma in an existing system
+
+This guide covers what a team needs to do to add `marma` to an existing application: setup, where to call it, and what to watch for in production.
+
+## 1. Decide what the memories are for
+
+Before writing code, answer three questions:
+
+- **What situations should produce lessons?** Support tickets, deploy failures, user preferences, calendar events, or chat turns. Each source becomes a call to `remember` or `ingest_event`.
+- **Where should advice be used?** Usually just before an LLM call, to add a recommendation or the recalled lessons to the system prompt.
+- **Whose memories are these?** This decides your `Scope` (see section 4).
+
+## 2. Install
+
+```bash
+poetry add marma
+```
+
+`marma` needs Python 3.13 or later. Its main dependencies are Pydantic, NumPy, the OpenAI SDK, SQLAlchemy, and aiosqlite.
+
+## 3. Configure
+
+Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed):
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | Yes, unless set below | Used for both LLM and embeddings |
+| `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction and advice |
+| `MARMA_EMBEDDING_API_KEY` | No | Overrides `OPENAI_API_KEY` for embeddings |
+| `MARMA_LLM_MODEL` | No | Default `gpt-4o-mini`. Must support structured outputs |
+| `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
+| `MARMA_EMBEDDING_DIMENSIONS` | No | Set this when using a model that returns other than 1536 dimensions |
+| `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |
+| `MARMA_DB_PATH` | No | Default `marma.db` in the working directory. Set an absolute path in production |
+
+**Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
+
+## 4. Create the engine once
+
+Create one engine when the application starts and reuse it for the life of the process.
+
+```python
+from marma import Scope, create_engine
+
+engine = create_engine()  # reads MARMA_* and OPENAI_API_KEY
+```
+
+Pass explicit overrides when you need them, for example `create_engine(db_path="/var/lib/app/marma.db")`.
+
+## 5. Choose scopes carefully
+
+Every read and write takes a `Scope(tenant_id, user_id, app_id, namespace)`. Matching is exact:
+
+- A memory is only visible to requests with the same scope.
+- `None` matches only `None`. A record saved without a `user_id` will not appear for a request that has one.
+
+Map these fields to your own identifiers and use the same mapping everywhere. A typical choice:
+
+```python
+scope = Scope(tenant_id=org.id, user_id=user.id, app_id="support-bot")
+```
+
+Use `user_id=None` for shared, team-wide lessons. Use `tenant_id` for hard isolation between customers.
+
+## 6. Write memories
+
+Call `remember` with plain text, or `ingest_event` with a structured event.
+
+```python
+from marma import EventPayload
+
+await engine.remember(scope, "Refunds over $500 need manager approval.")
+
+await engine.ingest_event(
+    EventPayload(scope=scope, event_type="deploy_failed", data={"env": "staging", "exit_code": 1})
+)
+```
+
+Each call sends the text to the LLM for extraction, and then for reconciliation when similar memories exist. Some useful patterns:
+
+- Write memories **after** an outcome is known, such as after a ticket is resolved or a deploy fails, not on every message.
+- Skip routine noise. Telemetry types like `heartbeat` and `ping` are ignored by default. Use `SalienceGate` to tune this.
+- Call writes in the background when you can. They make LLM calls and take a second or more.
+
+## 7. Read memories before LLM calls
+
+Call `recall` or `advise` before the LLM request, then add the result to your prompt.
+
+```python
+from marma import format_recall
+
+hits = await engine.recall(scope, user_message, limit=5)
+system_prompt = base_prompt + "\n\n" + format_recall(hits)
+```
+
+`format_recall` returns an empty string when nothing matches, so it's safe to append unconditionally.
+
+If you want a synthesized recommendation rather than raw lessons:
+
+```python
+advice = await engine.advise(scope, situation, limit=5)  # None when nothing matches
+```
+
+For calendar or telemetry events, convert the event to text first with `event_to_text(event)`, then pass that text to `recall` or `advise`.
+
+## 8. Schedule maintenance
+
+Run maintenance periodically, for example once a day from a cron job or scheduler:
+
+```python
+await engine.consolidate()  # expires short-term memories, merges near-duplicates, decays stale lessons
+await engine.prune()        # hard-deletes old expired and superseded records
+```
+
+Without this, short-term memories stay active after they expire in storage. Recall already ignores them, but the database keeps growing.
+
+## 9. Connect marma to your framework
+
+**Async frameworks (FastAPI, Starlette, aiohttp):** await the engine methods directly from your handlers.
+
+**Synchronous frameworks (Flask, Django without async views):** run one event loop in a background thread and submit coroutines to it:
+
+```python
+import asyncio
+import threading
+
+_loop = asyncio.new_event_loop()
+threading.Thread(target=_loop.run_forever, daemon=True).start()
+
+def run(coro):
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result()
+
+result = run(engine.recall(scope, query))
+```
+
+Create the engine after the process has started, not before a fork. With Gunicorn, avoid `--preload` for this reason.
+
+## 10. Shut down cleanly
+
+Close the engine when the process stops:
+
+```python
+await engine.close()
+```
+
+## 11. Plan for data and privacy
+
+- **Data leaves your infrastructure.** Remembered text and events are sent to the LLM and embedding providers. Check that this is acceptable for your data, and avoid writing secrets, credentials, or personal data that you can't send to a third party.
+- **The database is plaintext.** SQLite files are not encrypted. Use filesystem permissions and encrypted disks, and keep backups under the same controls as your other user data.
+- **Back up the database file.** Stop writes or use SQLite's backup API for a consistent copy.
+- **Deleting a user's data** means deleting by scope. `prune` only removes expired and superseded records, so plan explicit deletion if you need it for compliance.
+
+## 12. Test it before rolling out
+
+- Run `remember` and `recall` against a temporary database (`db_path` pointing at a temp file) in your test suite. Don't point tests at production data.
+- Use `llm=` and `embedder=` overrides in tests, so the suite doesn't call paid APIs. `marma`'s own test suite shows the pattern.
+- Start in shadow mode: write memories and log what `recall` would have returned, without changing the prompt, until the results look right.
+
+## 13. Operational checklist
+
+- [ ] Environment variables set, with the embedding model chosen and documented
+- [ ] Absolute `MARMA_DB_PATH` on a persistent volume
+- [ ] Engine created once per process and closed on shutdown
+- [ ] Scope mapping documented and used consistently
+- [ ] Writes triggered by outcomes, not every message
+- [ ] `recall` or `advise` added to prompts, behind a feature flag
+- [ ] Daily `consolidate` and `prune` scheduled
+- [ ] Backups in place, and privacy review done for what gets sent to providers
+- [ ] Tests use a temporary database and fake providers

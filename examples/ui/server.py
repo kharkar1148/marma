@@ -13,15 +13,17 @@ use a different file (for example, a temporary one for smoke tests).
 
 import asyncio
 import os
-import sqlite3
 import threading
 from pathlib import Path
 from typing import Any
 
 from flask import Flask, jsonify, request, send_from_directory
+from sqlalchemy import create_engine as create_sync_engine
+from sqlalchemy import select
 from werkzeug.exceptions import HTTPException
 
 from marma import EventPayload, MarmaSettings, Scope, create_engine, event_to_text, format_recall
+from marma.stores.sqlite import memories as memories_table
 
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = Path(__file__).resolve().parent
@@ -32,6 +34,7 @@ DB_PATH = Path(os.environ.get("MARMA_UI_DB") or ROOT / "data" / "marma-ui.db").e
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 settings = MarmaSettings(_env_file=ENV_FILE)
 engine = create_engine(settings, db_path=DB_PATH)
+listing_engine = create_sync_engine(f"sqlite:///{DB_PATH}")
 
 _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True).start()
@@ -60,21 +63,17 @@ def parse_scope(payload: dict[str, Any]) -> Scope:
     )
 
 
+LISTING_COLUMNS = [column for column in memories_table.c if column.name != "embedding"]
+
+
 def load_memories(tenant_id: str) -> list[dict[str, Any]]:
-    if not DB_PATH.exists():
-        return []
-    connection = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    connection.row_factory = sqlite3.Row
-    try:
-        rows = connection.execute(
-            "SELECT id, tenant_id, user_id, app_id, namespace, trigger_condition, lesson, "
-            "salience, horizon, status, reinforcement_count, created_at, expires_at, "
-            "superseded_by FROM memories WHERE tenant_id = ? ORDER BY created_at DESC",
-            (tenant_id,),
-        ).fetchall()
-    finally:
-        connection.close()
-    return [dict(row) for row in rows]
+    statement = (
+        select(*LISTING_COLUMNS)
+        .where(memories_table.c.tenant_id == tenant_id)
+        .order_by(memories_table.c.created_at.desc())
+    )
+    with listing_engine.connect() as connection:
+        return [dict(row._mapping) for row in connection.execute(statement)]
 
 
 @app.get("/")
