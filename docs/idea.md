@@ -18,34 +18,34 @@
 ## 2. Implementation Roadmap & To-Dos
 
 ### Phase 1: Package Scaffold, Contracts & OpenAI Adapter
-* [ ] Initialize `src/marma/` package layout and `pyproject.toml` (Hatchling build, Ruff, Mypy strict, Pytest; `pydantic`, `numpy`, `openai` in dependencies).
-* [ ] Implement `src/marma/models.py`:
+* [ ] Initialize `marma/` package layout and `pyproject.toml` (Hatchling build, Ruff, Mypy strict, Pytest; `pydantic`, `numpy`, `openai` in dependencies).
+* [ ] Implement `marma/models.py`:
   * `Scope` (multi-tenant/multi-app filtering).
   * `EventPayload` (incoming structured events from apps/agents).
   * `Horizon` (`short_term` | `long_term`) & `MemoryStatus` (`active` | `superseded` | `expired`).
   * `WisdomRecord`, `WisdomCandidate`, and `RecallHit`.
-* [ ] Implement `src/marma/protocols.py`:
+* [ ] Implement `marma/protocols.py`:
   * `MemoryStore`, `LLMProvider` (`extract(..., response_model)`), and `EmbeddingProvider` (`dimensions`, `embed(texts)`).
-* [ ] Implement `src/marma/providers/openai.py`:
+* [ ] Implement `marma/providers/openai.py`:
   * `OpenAIProvider` wrapping `AsyncOpenAI` (`chat.completions.parse` for structured extraction + `embeddings.create` for vectors), supporting configurable `base_url`, `chat_model`, `embedding_model`, and `dimensions`.
-* [ ] Implement `src/marma/stores/memory.py`:
+* [ ] Implement `marma/stores/memory.py`:
   * `InMemoryStore` using NumPy cosine similarity + token/substring matching for zero-dep unit testing.
 
 ### Phase 2: Write Pipeline & Reconciliation Engine
-* [ ] Implement `src/marma/reconciliation.py`:
+* [ ] Implement `marma/reconciliation.py`:
   * Salience gatekeeper (filter out low-signal routine events before LLM calls).
   * LLM extraction prompt + structured output parsing into flat `WisdomCandidate` schemas.
   * State reconciliation logic: compare candidates against existing similar records to execute `ADD`, `UPDATE`, `SUPERSEDE`, or `NOOP`.
-* [ ] Implement `src/marma/engine.py` (`MarmaEngine.ingest_event()` and `MarmaEngine.remember()`).
+* [ ] Implement `marma/engine.py` (`MarmaEngine.ingest_event()` and `MarmaEngine.remember()`).
 
 ### Phase 3: Read Pipeline & Hybrid Ranking
-* [ ] Implement `src/marma/ranking.py`:
+* [ ] Implement `marma/ranking.py`:
   * Reciprocal Rank Fusion (RRF) combining NumPy vector similarity (on `trigger_condition`) and FTS5/lexical search.
   * Composite scoring weighting semantic relevance, `salience`, recency decay, and `reinforcement_count`.
-* [ ] Implement `MarmaEngine.recall()` and `src/marma/formatting.py` (clean XML/Markdown context block formatter for LLM system prompts).
+* [ ] Implement `MarmaEngine.recall()` and `marma/formatting.py` (clean XML/Markdown context block formatter for LLM system prompts).
 
 ### Phase 4: Persistent SQLite Store & Sleep Cycle
-* [ ] Implement `src/marma/stores/sqlite.py`:
+* [ ] Implement `marma/stores/sqlite.py`:
   * WAL-mode SQLite schema with FTS5 virtual table for lexical retrieval and serialized float32 embeddings scored in Python via NumPy.
 * [ ] Implement `MarmaEngine.consolidate()` / `prune()`:
   * Expire `short_term` records past `expires_at`, decay stale unreinforced rules, and merge near-duplicates.
@@ -54,4 +54,4 @@
 * [ ] Add unit & integration test suite (`tests/`) with mock `LLMProvider`/`EmbeddingProvider` fixtures covering reconciliation transitions, TTL expiration, scope isolation, and SQLite persistence.
 * [ ] Add optional `marma.mcp` server exposing `ingest_event`, `remember`, and `recall` tools.
 * [ ] Add minimal FastAPI wrapper example and `README.md` quickstart.
-* [ ] *(Post-MVP)* Add `src/marma/providers/litellm.py` (`LiteLLMProvider`) as an optional extra (`marma[litellm]`) implementing `LLMProvider` and `EmbeddingProvider`.
+* [ ] *(Post-MVP)* Add `marma/providers/litellm.py` (`LiteLLMProvider`) as an optional extra (`marma[litellm]`) implementing `LLMProvider` and `EmbeddingProvider`.

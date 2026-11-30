@@ -97,20 +97,15 @@ class MarmaEngine:
         await self._store.delete(owned)
         return len(owned)
 
-    async def store_memory(
-        self,
-        scope: Scope,
-        lesson: str,
-        *,
-        trigger_condition: str | None = None,
-    ) -> WisdomRecord:
-        candidate = WisdomCandidate(
-            trigger_condition=trigger_condition or lesson,
-            lesson=lesson,
-            salience=1.0,
-        )
+    async def store_memory(self, scope: Scope, text: str) -> WisdomRecord:
+        """Store text as a memory verbatim, without LLM extraction.
+
+        Callers decide what the text says and how to phrase it; marma stores it
+        as written and uses it as both the record's trigger and its lesson.
+        """
+        candidate = WisdomCandidate(trigger_condition=text, lesson=text, salience=1.0)
         record = _new_record(scope, candidate, self._clock())
-        embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
+        embedding = (await self._embedder.embed([text]))[0]
         await self._store.add(record, embedding)
         return record
 

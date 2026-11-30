@@ -335,13 +335,13 @@ async def test_store_memory_saves_text_verbatim_without_llm() -> None:
     assert stored.scope == SCOPE
 
 
-async def test_store_memory_uses_given_trigger() -> None:
+async def test_store_memory_keeps_caller_phrasing() -> None:
     store = InMemoryStore()
-    embedder = FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]})
+    text = "Plan: Learn Spanish - 30 minutes a day"
+    embedder = FakeEmbedder({text: [1.0, 0.0, 0.0]})
     engine = MarmaEngine(store=store, llm=FakeLLM(), embedder=embedder, clock=lambda: NOW)
 
-    record = await engine.store_memory(
-        SCOPE, "Keep dining out under 150", trigger_condition="budgeting"
-    )
+    record = await engine.store_memory(SCOPE, text)
 
-    assert record.trigger_condition == "budgeting"
+    assert record.lesson == text
+    assert record.trigger_condition == text
