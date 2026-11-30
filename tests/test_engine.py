@@ -346,7 +346,7 @@ async def test_store_memory_uses_llm_to_enrich_trigger_and_tags() -> None:
         explicit=ExplicitMemory(
             trigger_condition="planning a month of spending",
             lesson="Keep dining out under 150 a month",
-            tags=["budget", "food"],
+            tags=["budget", "expenses"],
         )
     )
     embedder = FakeEmbedder({"planning a month of spending": [1.0, 0.0, 0.0]})
@@ -359,7 +359,7 @@ async def test_store_memory_uses_llm_to_enrich_trigger_and_tags() -> None:
     assert stored is not None
     assert stored.trigger_condition == "planning a month of spending"
     assert stored.lesson == "Keep dining out under 150 a month"
-    assert stored.tags == ["budget", "food"]
+    assert stored.tags == ["budget", "expenses"]
     assert stored.salience == 1.0
     assert stored.scope == SCOPE
 
@@ -394,7 +394,7 @@ async def test_store_memory_caps_tags_per_memory() -> None:
         explicit=ExplicitMemory(
             trigger_condition="budgeting",
             lesson=text,
-            tags=["a", "b", "c", "d", "e", "f"],
+            tags=["budget", "savings", "expenses", "travel", "home", "work"],
         )
     )
     engine = MarmaEngine(
@@ -406,27 +406,88 @@ async def test_store_memory_caps_tags_per_memory() -> None:
 
     record = await engine.store_memory(SCOPE, text)
 
-    assert record.tags == ["a", "b", "c", "d"]
+    assert record.tags == ["budget", "savings", "expenses", "travel"]
 
 
-async def test_store_memory_caps_total_tag_vocabulary() -> None:
-    store = InMemoryStore()
-    for index in range(15):
-        existing = WisdomRecord(
-            scope=SCOPE,
-            trigger_condition=f"situation {index}",
-            lesson="lesson",
-            tags=[f"tag{index}"],
-            salience=1.0,
-            created_at=NOW,
-            updated_at=NOW,
-        )
-        await store.add(existing, [1.0, 0.0, 0.0])
+async def test_store_memory_uses_bundled_allowlist_by_default() -> None:
+    text = "Keep dining out under 150"
     llm = FakeLLM(
         explicit=ExplicitMemory(
             trigger_condition="budgeting",
-            lesson="Keep dining out under 150",
-            tags=["tag3", "brand-new"],
+            lesson=text,
+            tags=["budget", "brand-new"],
+        )
+    )
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
+
+    record = await engine.store_memory(SCOPE, text)
+
+    assert record.tags == ["budget"]
+
+
+async def test_store_memory_restricts_tags_to_allowlist() -> None:
+    text = "Keep dining out under 150"
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting",
+            lesson=text,
+            tags=["budget", "made-up", "TRAVEL", "food"],
+        )
+    )
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
+
+    record = await engine.store_memory(
+        SCOPE, text, allowed_tags=["budget", "travel", "home"]
+    )
+
+    assert record.tags == ["budget", "travel"]
+
+
+async def test_store_memory_uses_allowlist_canonical_spelling() -> None:
+    text = "Keep dining out under 150"
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting", lesson=text, tags=["TRAVEL"]
+        )
+    )
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
+
+    record = await engine.store_memory(SCOPE, text, allowed_tags=["Travel", "Home"])
+
+    assert record.tags == ["Travel"]
+
+
+async def test_allowlist_does_not_count_existing_unknown_tags() -> None:
+    store = InMemoryStore()
+    existing = WisdomRecord(
+        scope=SCOPE,
+        trigger_condition="old",
+        lesson="old",
+        tags=["legacy"],
+        salience=1.0,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    await store.add(existing, [1.0, 0.0, 0.0])
+    text = "Keep dining out under 150"
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting", lesson=text, tags=["home"]
         )
     )
     engine = MarmaEngine(
@@ -436,9 +497,28 @@ async def test_store_memory_caps_total_tag_vocabulary() -> None:
         clock=lambda: NOW,
     )
 
-    record = await engine.store_memory(SCOPE, "Keep dining out under 150")
+    record = await engine.store_memory(SCOPE, text, allowed_tags=["home"])
 
-    assert record.tags == ["tag3"]
+    assert record.tags == ["home"]
+
+
+async def test_update_memory_restricts_tags_to_allowlist() -> None:
+    store = InMemoryStore()
+    text = "Keep dining out under 150"
+    engine = MarmaEngine(
+        store=store,
+        llm=BrokenLLM(),
+        embedder=FakeEmbedder({text: [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
+    record = await engine.store_memory(SCOPE, text, tags=["home"])
+
+    updated = await engine.update_memory(
+        SCOPE, record.id, tags=["home", "nope"], allowed_tags=["home", "travel"]
+    )
+
+    assert updated is not None
+    assert updated.tags == ["home"]
 
 
 async def test_store_memory_cleans_caller_tags() -> None:
@@ -449,7 +529,7 @@ async def test_store_memory_cleans_caller_tags() -> None:
 
     record = await engine.store_memory(SCOPE, text, tags=[" Budget ", "budget", "", "travel"])
 
-    assert record.tags == ["Budget", "travel"]
+    assert record.tags == ["budget", "travel"]
 
 
 async def test_update_memory_replaces_tags() -> None:
@@ -459,10 +539,10 @@ async def test_update_memory_replaces_tags() -> None:
     engine = MarmaEngine(store=store, llm=BrokenLLM(), embedder=embedder, clock=lambda: NOW)
     record = await engine.store_memory(SCOPE, text, tags=["budget"])
 
-    updated = await engine.update_memory(SCOPE, record.id, tags=["finance"])
+    updated = await engine.update_memory(SCOPE, record.id, tags=["savings"])
     assert updated is not None
-    assert updated.tags == ["finance"]
+    assert updated.tags == ["savings"]
 
     unchanged = await engine.update_memory(SCOPE, record.id, lesson="edited")
     assert unchanged is not None
-    assert unchanged.tags == ["finance"]
+    assert unchanged.tags == ["savings"]
