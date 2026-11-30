@@ -678,15 +678,19 @@ function applyMemoryFilters() {
       el(
         "tr",
         {},
-        el("td", { class: "cell-scope", text: scope }),
-        el("td", {}, statusBadge(row.status)),
-        el("td", { text: humanize(row.horizon) }),
-        el("td", { class: "cell-trigger", text: row.trigger_condition }),
-        el("td", { class: "cell-lesson", text: row.lesson }),
-        el("td", {}, tagList(row.tags, "tag-list compact") || el("span", { class: "muted", text: "—" })),
-        el("td", { text: Number(row.salience).toFixed(2) }),
-        el("td", { text: String(row.reinforcement_count) }),
-        el("td", { class: "cell-date", text: formatDate(row.expires_at) }),
+        el("td", { class: "cell-scope", "data-label": "Scope", text: scope }),
+        el("td", { "data-label": "Status" }, statusBadge(row.status)),
+        el("td", { "data-label": "Horizon", text: humanize(row.horizon) }),
+        el("td", { class: "cell-trigger", "data-label": "Trigger", text: row.trigger_condition }),
+        el("td", { class: "cell-lesson", "data-label": "Lesson", text: row.lesson }),
+        el(
+          "td",
+          { "data-label": "Tags" },
+          tagList(row.tags, "tag-list compact") || el("span", { class: "muted", text: "—" }),
+        ),
+        el("td", { "data-label": "Salience", text: Number(row.salience).toFixed(2) }),
+        el("td", { "data-label": "Reinforced", text: String(row.reinforcement_count) }),
+        el("td", { class: "cell-date", "data-label": "Expires", text: formatDate(row.expires_at) }),
       ),
     );
   }

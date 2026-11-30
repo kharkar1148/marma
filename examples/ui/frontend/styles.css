@@ -250,6 +250,8 @@ a {
 /* ------------------------------------------------------------------- cards */
 
 .card {
+  min-width: 0;
+  max-width: 100%;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -260,10 +262,19 @@ a {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 0.85rem;
+}
+
+.card-head > * {
+  min-width: 0;
+}
+
+.card-head > button {
+  flex: none;
 }
 
 .card-head h2 {
@@ -328,18 +339,13 @@ a {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.2rem;
   padding: 0.28rem;
   margin-bottom: 1rem;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 12px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .tab {
@@ -785,27 +791,48 @@ pre {
 }
 
 .filters {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
   gap: 0.7rem;
   margin-bottom: 1rem;
-  flex-wrap: wrap;
 }
 
 .filters .field {
+  min-width: 0;
   margin-bottom: 0;
 }
 
-.filters .grow {
-  flex: 1 1 16rem;
+.filters input,
+.filters select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.filters select {
-  min-width: 9rem;
+@media (max-width: 760px) {
+  .filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filters .grow {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 460px) {
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filters .grow {
+    grid-column: auto;
+  }
 }
 
 .table-wrap {
-  overflow-x: auto;
+  max-width: 100%;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 10px;
 }
@@ -816,17 +843,57 @@ pre {
 
 table {
   width: 100%;
-  min-width: 780px;
+  min-width: 0;
+  max-width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.84rem;
 }
 
 th,
 td {
+  min-width: 0;
   padding: 0.6rem 0.7rem;
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+th:nth-child(1) {
+  width: 10%;
+}
+
+th:nth-child(2) {
+  width: 8%;
+}
+
+th:nth-child(3) {
+  width: 8%;
+}
+
+th:nth-child(4) {
+  width: 18%;
+}
+
+th:nth-child(5) {
+  width: 25%;
+}
+
+th:nth-child(6) {
+  width: 10%;
+}
+
+th:nth-child(7) {
+  width: 6%;
+}
+
+th:nth-child(8) {
+  width: 6%;
+}
+
+th:nth-child(9) {
+  width: 9%;
 }
 
 tbody tr:last-child td {
@@ -838,30 +905,79 @@ tbody tr:hover {
 }
 
 th {
-  position: sticky;
-  top: 0;
   font-size: 0.72rem;
   font-weight: 650;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   background: var(--surface-2);
-  white-space: nowrap;
 }
 
 .cell-scope,
 .cell-date {
   color: var(--muted);
-  white-space: nowrap;
 }
 
 .cell-trigger {
   font-weight: 600;
-  min-width: 12rem;
 }
 
-.cell-lesson {
-  min-width: 16rem;
+.table-wrap .tag-list {
+  margin-top: 0;
+}
+
+@media (max-width: 760px) {
+  .table-wrap {
+    overflow: visible;
+    border: none;
+  }
+
+  .table-wrap table {
+    display: block;
+  }
+
+  .table-wrap thead {
+    display: none;
+  }
+
+  .table-wrap tbody {
+    display: grid;
+    gap: 0.6rem;
+  }
+
+  .table-wrap tbody tr {
+    display: block;
+    padding: 0.7rem 0.85rem;
+    background: var(--card-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .table-wrap tbody tr:hover {
+    background: var(--card-soft);
+  }
+
+  .table-wrap tbody td {
+    display: block;
+    width: 100%;
+    padding: 0.14rem 0;
+    border: none;
+  }
+
+  .table-wrap tbody td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 0.05rem;
+    font-size: 0.65rem;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .table-wrap tbody td:empty {
+    display: none;
+  }
 }
 
 /* -------------------------------------------------------------------- stats */
