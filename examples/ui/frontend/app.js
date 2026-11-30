@@ -1,4 +1,13 @@
 const SCOPE_KEY = "marma.console.scope";
+const TAB_KEY = "marma.console.tab";
+const THEME_KEY = "marma.console.theme";
+
+const DEFAULT_SCOPE = {
+  tenant_id: "demo",
+  user_id: "",
+  app_id: "support-bot",
+  namespace: "default",
+};
 
 const SAMPLES = [
   "Flights booked through the corporate portal are reimbursed only if they're economy class and booked at least 14 days ahead.",
@@ -14,13 +23,14 @@ const SAMPLES = [
 ];
 
 const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (value === undefined || value === null) continue;
     if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
+    else if (key === "text") node.textContent = String(value);
     else node.setAttribute(key, value);
   }
   for (const child of children) {
@@ -33,6 +43,59 @@ function formData(form) {
   return Object.fromEntries(new FormData(form).entries());
 }
 
+function parseTags(raw) {
+  if (Array.isArray(raw)) return raw.filter(Boolean);
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  return [];
+}
+
+/* ------------------------------------------------------------------ theme */
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+function syncThemeButton() {
+  const button = $("#theme-toggle");
+  if (!button) return;
+  const dark = currentTheme() === "dark";
+  button.textContent = dark ? "☀" : "☾";
+  button.title = dark ? "Switch to light theme" : "Switch to dark theme";
+  button.setAttribute("aria-label", button.title);
+}
+
+function setupTheme() {
+  syncThemeButton();
+  $("#theme-toggle")?.addEventListener("click", () => {
+    const next = currentTheme() === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch (_) {
+      /* ignore storage failures */
+    }
+    syncThemeButton();
+  });
+}
+
+/* ------------------------------------------------------------------ scope */
+
+function readSavedScope() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SCOPE_KEY) || "{}");
+    return saved && typeof saved === "object" ? saved : {};
+  } catch (_) {
+    return {};
+  }
+}
+
 function getScope() {
   return {
     tenant_id: $("#scope-tenant").value.trim() || "demo",
@@ -42,16 +105,44 @@ function getScope() {
   };
 }
 
-function loadScope() {
-  const saved = JSON.parse(localStorage.getItem(SCOPE_KEY) || "{}");
-  $("#scope-tenant").value = saved.tenant_id || "demo";
-  $("#scope-user").value = saved.user_id || "";
-  $("#scope-app").value = saved.app_id || "support-bot";
-  $("#scope-namespace").value = saved.namespace || "default";
-  for (const input of document.querySelectorAll(".scope-card input")) {
-    input.addEventListener("change", () => localStorage.setItem(SCOPE_KEY, JSON.stringify(getScope())));
+function saveScope() {
+  try {
+    localStorage.setItem(SCOPE_KEY, JSON.stringify(getScope()));
+  } catch (_) {
+    /* ignore storage failures */
   }
+  updateScopeSummary();
 }
+
+function updateScopeSummary() {
+  const scope = getScope();
+  const parts = [scope.tenant_id, scope.user_id, scope.app_id, scope.namespace].filter(Boolean);
+  const summary = $("#scope-summary");
+  if (summary) summary.textContent = parts.join(" / ");
+}
+
+function fillScope(scope) {
+  $("#scope-tenant").value = scope.tenant_id ?? DEFAULT_SCOPE.tenant_id;
+  $("#scope-user").value = scope.user_id ?? DEFAULT_SCOPE.user_id;
+  $("#scope-app").value = scope.app_id ?? DEFAULT_SCOPE.app_id;
+  $("#scope-namespace").value = scope.namespace ?? DEFAULT_SCOPE.namespace;
+  updateScopeSummary();
+}
+
+function loadScope() {
+  const saved = readSavedScope();
+  fillScope({ ...DEFAULT_SCOPE, ...saved });
+  for (const input of $$(".scope-card input")) {
+    input.addEventListener("input", saveScope);
+  }
+  $("#reset-scope")?.addEventListener("click", () => {
+    fillScope(DEFAULT_SCOPE);
+    saveScope();
+    showToast("Scope reset to defaults.", "success");
+  });
+}
+
+/* -------------------------------------------------------------------- api */
 
 async function api(path, body) {
   const options =
@@ -63,51 +154,147 @@ async function api(path, body) {
           body: JSON.stringify(body),
         };
   const response = await fetch(path, options);
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || response.statusText);
   return data;
 }
 
+/* ------------------------------------------------------------ ui helpers */
+
 let toastTimer;
-function showError(message) {
+
+function showToast(message, type = "error") {
   const toast = $("#toast");
   toast.textContent = message;
+  toast.className = `toast ${type}`;
   toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (toast.hidden = true), 6000);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+  }, type === "success" ? 3500 : 6000);
 }
 
-function setBusy(form, busy) {
-  for (const button of form.querySelectorAll("button")) button.disabled = busy;
+function showError(message) {
+  showToast(message, "error");
 }
 
-async function withBusy(form, action) {
-  setBusy(form, true);
+function setBusy(root, busy) {
+  if (!root) return;
+  root.classList.toggle("is-busy", busy);
+  for (const button of $$("button", root)) button.disabled = busy;
+}
+
+async function withBusy(root, action) {
+  setBusy(root, true);
   try {
     await action();
   } catch (error) {
+    clearLoading();
     showError(error.message);
   } finally {
-    setBusy(form, false);
+    setBusy(root, false);
   }
 }
 
-function jsonBlock(data) {
-  return el("pre", { text: JSON.stringify(data, null, 2) });
+function loadingCard(label) {
+  return el(
+    "div",
+    { class: "card loading", role: "status" },
+    el("span", { class: "spinner", "aria-hidden": "true" }),
+    el("span", { class: "muted", text: label }),
+  );
 }
 
+function showLoading(container, label) {
+  container?.replaceChildren(loadingCard(label));
+}
+
+function clearLoading() {
+  for (const node of $$(".results")) {
+    if ($(".card.loading", node)) node.replaceChildren();
+  }
+}
+
+function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).then(
+      () => showToast("Copied to clipboard.", "success"),
+      () => fallbackCopy(text),
+    );
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text) {
+  const area = el("textarea", { class: "visually-hidden" });
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  try {
+    document.execCommand("copy");
+    showToast("Copied to clipboard.", "success");
+  } catch (_) {
+    showError("Could not copy to the clipboard.");
+  } finally {
+    area.remove();
+  }
+}
+
+function copyButton() {
+  return el(
+    "button",
+    { type: "button", class: "ghost small-button", "aria-label": "Copy to clipboard" },
+    "Copy",
+  );
+}
+
+function attachCopy(button, text) {
+  button.addEventListener("click", () => copyText(text));
+  return button;
+}
+
+/* ------------------------------------------------------------- rendering */
+
 function statusBadge(status) {
-  return el("span", { class: `badge ${status}`, text: status });
+  const value = status || "unknown";
+  return el("span", {
+    class: `badge ${value}`,
+    text: value.replaceAll("_", " "),
+  });
+}
+
+function humanize(value) {
+  return String(value ?? "").replaceAll("_", " ");
+}
+
+function formatDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 16).replace("T", " ");
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function tagList(raw, className = "tag-list") {
+  const tags = parseTags(raw);
+  if (!tags.length) return null;
+  return el("div", { class: className }, ...tags.map((tag) => el("span", { class: "tag-chip", text: tag })));
 }
 
 function scoreBar(score) {
-  const width = Math.max(0, Math.min(1, score)) * 100;
+  const value = Number(score) || 0;
+  const width = Math.max(0, Math.min(1, value)) * 100;
   const bar = el("span", {});
   bar.style.width = `${width}%`;
   return el(
     "div",
-    { class: "score" },
-    el("span", { text: score.toFixed(3) }),
+    { class: "score", title: `Similarity score ${value.toFixed(3)}` },
+    el("span", { text: value.toFixed(3) }),
     el("div", { class: "bar" }, bar),
   );
 }
@@ -117,36 +304,73 @@ function memoryCard(record, { source, score, cited = false } = {}) {
     "div",
     { class: "meta" },
     statusBadge(record.status),
-    el("span", { class: "badge", text: record.horizon }),
-    el("span", { class: "badge", text: `salience ${record.salience.toFixed(2)}` }),
+    el("span", { class: "badge", text: humanize(record.horizon) }),
+    el("span", { class: "badge", text: `salience ${Number(record.salience).toFixed(2)}` }),
     el("span", { class: "badge", text: `reinforced ${record.reinforcement_count}×` }),
-    source ? el("span", { class: "badge", text: source }) : null,
+    source ? el("span", { class: "badge source", text: source }) : null,
     cited ? el("span", { class: "badge cited", text: "cited" }) : null,
     score !== undefined ? scoreBar(score) : null,
   );
   return el(
-    "div",
+    "article",
     { class: cited ? "memory cited" : "memory" },
     el("div", { class: "trigger", text: `When ${record.trigger_condition}` }),
     el("div", { class: "lesson", text: record.lesson }),
+    tagList(record.tags),
     meta,
   );
 }
 
-function renderHits(container, hits, block) {
+function renderPromptBlock(block) {
+  return el(
+    "div",
+    { class: "card" },
+    el(
+      "div",
+      { class: "card-head" },
+      el(
+        "div",
+        {},
+        el("h2", { text: "Prompt block" }),
+        el("p", { class: "muted small", text: "Paste this into a system prompt." }),
+      ),
+      attachCopy(copyButton(), block),
+    ),
+    el("pre", { text: block || "(empty)" }),
+  );
+}
+
+function renderHits(hits, block) {
+  const container = $("#recall-result");
   container.replaceChildren();
   if (!hits.length) {
-    container.append(el("div", { class: "card empty", text: "No matching memories." }));
+    container.append(
+      el(
+        "div",
+        { class: "card empty-state" },
+        el("div", { class: "empty-icon", text: "◇" }),
+        el("h2", { text: "No matching memories" }),
+        el("p", { class: "muted small", text: "Try a broader query or add a memory first." }),
+      ),
+    );
     return;
   }
-  const card = el("div", { class: "card" }, el("h3", { text: `${hits.length} matching lesson(s)` }));
+  const card = el(
+    "div",
+    { class: "card" },
+    el("h2", { text: `${hits.length} matching lesson${hits.length === 1 ? "" : "s"}` }),
+  );
   for (const hit of hits) {
     card.append(memoryCard(hit.record, { source: hit.source, score: hit.score }));
   }
-  container.append(card);
-  container.append(
-    el("div", { class: "card" }, el("h3", { text: "Prompt block" }), el("pre", { text: block })),
+  container.append(card, renderPromptBlock(block || formatBlock(hits)));
+}
+
+function formatBlock(hits) {
+  const lines = hits.map(
+    (hit) => `- When ${hit.record.trigger_condition}, ${hit.record.lesson}`,
   );
+  return lines.join("\n");
 }
 
 function renderAdvice(data, container = $("#advise-result")) {
@@ -154,18 +378,27 @@ function renderAdvice(data, container = $("#advise-result")) {
 
   if (!data.recommendation) {
     container.append(
-      el("div", { class: "card empty", text: "No relevant memories, so there is nothing to recommend yet." }),
+      el(
+        "div",
+        { class: "card empty-state" },
+        el("div", { class: "empty-icon", text: "◇" }),
+        el("h2", { text: "Nothing to recommend yet" }),
+        el("p", {
+          class: "muted small",
+          text: "No relevant memories were found. Add a few lessons and try again.",
+        }),
+      ),
     );
     return;
   }
 
   const { recommendation, sources } = data;
-  const cited = new Set(recommendation.memory_ids);
+  const cited = new Set(recommendation.memory_ids || []);
 
   const steps = recommendation.steps.length
     ? el(
         "ol",
-        {},
+        { class: "steps" },
         ...recommendation.steps.map((step) => el("li", { text: step })),
       )
     : el("div", { class: "muted small", text: "No concrete steps were suggested." });
@@ -174,7 +407,7 @@ function renderAdvice(data, container = $("#advise-result")) {
     el(
       "div",
       { class: "card recommendation" },
-      el("h3", { text: "Recommendation" }),
+      el("div", { class: "card-head" }, el("h2", { text: "Recommendation" })),
       el("p", { class: "lead", text: recommendation.recommendation }),
       steps,
     ),
@@ -183,8 +416,19 @@ function renderAdvice(data, container = $("#advise-result")) {
   const sourceCard = el(
     "div",
     { class: "card" },
-    el("h3", { text: "Memories consulted" }),
-    el("p", { class: "muted small", text: "Highlighted lessons were cited in the recommendation." }),
+    el(
+      "div",
+      { class: "card-head" },
+      el(
+        "div",
+        {},
+        el("h2", { text: `Memories consulted (${sources.length})` }),
+        el("p", {
+          class: "muted small",
+          text: "Highlighted lessons were cited in the recommendation.",
+        }),
+      ),
+    ),
   );
   for (const hit of sources) {
     sourceCard.append(
@@ -198,19 +442,234 @@ function renderAdvice(data, container = $("#advise-result")) {
   container.append(sourceCard);
 }
 
-function renderMemories(rows) {
-  const container = $("#memories-table");
+function statGrid(entries) {
+  return el(
+    "div",
+    { class: "stat-grid" },
+    ...entries.map(([label, value]) =>
+      el(
+        "div",
+        { class: `stat ${value ? "has-value" : ""}` },
+        el("span", { class: "stat-value", text: String(value) }),
+        el("span", { class: "stat-label", text: label }),
+      ),
+    ),
+  );
+}
+
+function renderIngestResult(data, title = "Saved to memory") {
+  const container = $("#remember-result");
   container.replaceChildren();
-  if (!rows.length) {
-    container.append(el("div", { class: "empty", text: "No memories yet for this tenant." }));
+
+  if (data.skipped_reason) {
+    container.append(
+      el(
+        "div",
+        { class: "card empty-state" },
+        el("div", { class: "empty-icon", text: "○" }),
+        el("h2", { text: "Nothing was stored" }),
+        el("p", {
+          class: "muted small",
+          text: `The text was skipped because of the ${data.skipped_reason} policy.`,
+        }),
+      ),
+    );
     return;
   }
+
+  const added = data.added?.length ?? 0;
+  const updated = data.updated?.length ?? 0;
+  const superseded = data.superseded?.length ?? 0;
+  const unchanged = data.unchanged?.length ?? 0;
+  const total = added + updated + superseded + unchanged;
+
+  container.append(
+    el(
+      "div",
+      { class: "card" },
+      el(
+        "div",
+        { class: "card-head" },
+        el(
+          "div",
+          {},
+          el("h2", { text: title }),
+          el("p", {
+            class: "muted small",
+            text: total ? "The memory engine processed this text." : "No changes were applied.",
+          }),
+        ),
+      ),
+      statGrid([
+        ["added", added],
+        ["updated", updated],
+        ["superseded", superseded],
+        ["unchanged", unchanged],
+      ]),
+    ),
+  );
+}
+
+function renderMaintenanceResult(kind, data) {
+  const container = $("#maintenance-result");
+  container.replaceChildren();
+
+  if (kind === "prune") {
+    const deleted = Number(data.deleted) || 0;
+    container.append(
+      el(
+        "div",
+        { class: "card" },
+        el("h2", { text: "Prune complete" }),
+        el("p", {
+          class: "muted small",
+          text: deleted
+            ? `${deleted} old record${deleted === 1 ? "" : "s"} deleted.`
+            : "Nothing needed pruning.",
+        }),
+      ),
+    );
+    return;
+  }
+
+  const expired = data.expired?.length ?? 0;
+  const merged = data.merged?.length ?? 0;
+  const decayed = data.decayed?.length ?? 0;
+  container.append(
+    el(
+      "div",
+      { class: "card" },
+      el(
+        "div",
+        { class: "card-head" },
+        el(
+          "div",
+          {},
+          el("h2", { text: "Consolidation complete" }),
+          el("p", {
+            class: "muted small",
+            text: "Expired, merged, and decayed memories in the current scope.",
+          }),
+        ),
+      ),
+      statGrid([
+        ["expired", expired],
+        ["merged", merged],
+        ["decayed", decayed],
+      ]),
+    ),
+  );
+}
+
+/* -------------------------------------------------------------- memories */
+
+let allMemories = [];
+
+function currentFilters() {
+  return {
+    search: ($("#memories-search")?.value || "").trim().toLowerCase(),
+    status: $("#memories-status")?.value || "",
+    tag: $("#memories-tag")?.value || "",
+  };
+}
+
+function memoryMatches(row, filters) {
+  if (filters.status && row.status !== filters.status) return false;
+  const tags = parseTags(row.tags);
+  if (filters.tag && !tags.includes(filters.tag)) return false;
+  if (!filters.search) return true;
+  const haystack = [
+    row.trigger_condition,
+    row.lesson,
+    row.status,
+    row.horizon,
+    row.app_id,
+    row.user_id,
+    row.namespace,
+    tags.join(" "),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(filters.search);
+}
+
+function rebuildTagFilter(rows) {
+  const select = $("#memories-tag");
+  if (!select) return;
+  const previous = select.value;
+  const tags = [...new Set(rows.flatMap((row) => parseTags(row.tags)))].sort();
+  select.replaceChildren(
+    el("option", { value: "", text: "All tags" }),
+    ...tags.map((tag) => el("option", { value: tag, text: tag })),
+  );
+  select.value = tags.includes(previous) ? previous : "";
+}
+
+function renderMemories(rows) {
+  allMemories = rows;
+  rebuildTagFilter(rows);
+  applyMemoryFilters();
+}
+
+function applyMemoryFilters() {
+  const container = $("#memories-table");
+  const countLabel = $("#memories-count");
+  if (!container) return;
+
+  const filters = currentFilters();
+  const rows = allMemories.filter((row) => memoryMatches(row, filters));
+
+  if (countLabel) {
+    const tenant = getScope().tenant_id;
+    const noun = rows.length === 1 ? "memory" : "memories";
+    const filtered = rows.length === allMemories.length ? "" : ` of ${allMemories.length}`;
+    countLabel.textContent = `Showing ${rows.length}${filtered} ${noun} for “${tenant}”.`;
+  }
+
+  container.replaceChildren();
+
+  if (!allMemories.length) {
+    container.append(
+      el(
+        "div",
+        { class: "empty-state" },
+        el("div", { class: "empty-icon", text: "◇" }),
+        el("h2", { text: "No memories yet" }),
+        el("p", { class: "muted small", text: "Add one from the Remember tab." }),
+      ),
+    );
+    return;
+  }
+
+  if (!rows.length) {
+    container.append(
+      el(
+        "div",
+        { class: "empty-state" },
+        el("div", { class: "empty-icon", text: "◇" }),
+        el("h2", { text: "No matches" }),
+        el("p", { class: "muted small", text: "Try clearing the search or filters." }),
+      ),
+    );
+    return;
+  }
+
+  const columns = [
+    "Scope",
+    "Status",
+    "Horizon",
+    "Trigger",
+    "Lesson",
+    "Tags",
+    "Salience",
+    "Reinforced",
+    "Expires",
+  ];
   const head = el(
     "tr",
     {},
-    ...["Scope", "Status", "Horizon", "Trigger", "Lesson", "Salience", "Reinforced", "Expires"].map(
-      (label) => el("th", { text: label }),
-    ),
+    ...columns.map((label) => el("th", { text: label })),
   );
   const body = el("tbody");
   for (const row of rows) {
@@ -219,14 +678,15 @@ function renderMemories(rows) {
       el(
         "tr",
         {},
-        el("td", { text: scope }),
+        el("td", { class: "cell-scope", text: scope }),
         el("td", {}, statusBadge(row.status)),
-        el("td", { text: row.horizon }),
-        el("td", { text: row.trigger_condition }),
-        el("td", { text: row.lesson }),
-        el("td", { text: row.salience.toFixed(2) }),
+        el("td", { text: humanize(row.horizon) }),
+        el("td", { class: "cell-trigger", text: row.trigger_condition }),
+        el("td", { class: "cell-lesson", text: row.lesson }),
+        el("td", {}, tagList(row.tags, "tag-list compact") || el("span", { class: "muted", text: "—" })),
+        el("td", { text: Number(row.salience).toFixed(2) }),
         el("td", { text: String(row.reinforcement_count) }),
-        el("td", { text: row.expires_at ? row.expires_at.slice(0, 16).replace("T", " ") : "—" }),
+        el("td", { class: "cell-date", text: formatDate(row.expires_at) }),
       ),
     );
   }
@@ -235,39 +695,109 @@ function renderMemories(rows) {
 
 async function refreshMemories() {
   const tenant = encodeURIComponent(getScope().tenant_id);
-  renderMemories(await api(`/api/memories?tenant_id=${tenant}`));
+  const container = $("#memories-table");
+  container.replaceChildren(loadingCard("Loading memories…"));
+  try {
+    const rows = await api(`/api/memories?tenant_id=${tenant}`);
+    renderMemories(rows);
+  } catch (error) {
+    container.replaceChildren(
+      el(
+        "div",
+        { class: "empty-state" },
+        el("div", { class: "empty-icon", text: "!" }),
+        el("h2", { text: "Could not load memories" }),
+        el("p", { class: "muted small", text: error.message }),
+      ),
+    );
+    throw error;
+  }
+}
+
+/* ------------------------------------------------------------------- tabs */
+
+const TAB_NAMES = ["remember", "recall", "advise", "event", "maintenance", "memories"];
+
+function activateTab(name, { focus = false, persist = true } = {}) {
+  if (!TAB_NAMES.includes(name)) name = "remember";
+  for (const button of $$(".tab")) {
+    const active = button.dataset.tab === name;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    if (active && focus) button.focus();
+  }
+  for (const panel of $$(".panel")) {
+    panel.classList.toggle("active", panel.id === `tab-${name}`);
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(TAB_KEY, name);
+    } catch (_) {
+      /* ignore storage failures */
+    }
+  }
+  if (name === "memories") {
+    withBusy($("#tab-memories"), refreshMemories);
+  }
 }
 
 function setupTabs() {
-  for (const button of document.querySelectorAll(".tab")) {
-    button.addEventListener("click", async () => {
-      for (const other of document.querySelectorAll(".tab, .panel")) {
-        other.classList.remove("active");
-      }
-      button.classList.add("active");
-      $(`#tab-${button.dataset.tab}`).classList.add("active");
-      if (button.dataset.tab === "memories") await withBusy($("#tab-memories"), refreshMemories);
+  const buttons = $$(".tab");
+  buttons.forEach((button, index) => {
+    button.addEventListener("click", () => activateTab(button.dataset.tab));
+    button.addEventListener("keydown", (event) => {
+      const keys = {
+        ArrowRight: (index + 1) % buttons.length,
+        ArrowLeft: (index - 1 + buttons.length) % buttons.length,
+        Home: 0,
+        End: buttons.length - 1,
+      };
+      if (!(event.key in keys)) return;
+      event.preventDefault();
+      activateTab(buttons[keys[event.key]].dataset.tab, { focus: true });
     });
+  });
+
+  let saved = "remember";
+  try {
+    saved = localStorage.getItem(TAB_KEY) || "remember";
+  } catch (_) {
+    /* ignore storage failures */
   }
+  activateTab(saved, { persist: false });
 }
+
+/* ------------------------------------------------------------------ setup */
 
 function setupSamples() {
   const container = $("#samples");
   for (const sample of SAMPLES) {
     container.append(
-      el("button", {
-        type: "button",
-        class: "chip",
-        text: sample.length > 70 ? `${sample.slice(0, 70)}…` : sample,
-        title: sample,
-      }),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "chip",
+          text: sample.length > 70 ? `${sample.slice(0, 70)}…` : sample,
+          title: sample,
+        },
+      ),
     );
   }
-  for (const [index, button] of container.querySelectorAll("button").entries()) {
+  for (const [index, button] of $$("button", container).entries()) {
     button.addEventListener("click", () => {
-      $("#remember-form textarea").value = SAMPLES[index];
+      const textarea = $("#remember-form textarea");
+      textarea.value = SAMPLES[index];
+      textarea.focus();
     });
   }
+}
+
+function setupFilters() {
+  $("#memories-search")?.addEventListener("input", applyMemoryFilters);
+  $("#memories-status")?.addEventListener("change", applyMemoryFilters);
+  $("#memories-tag")?.addEventListener("change", applyMemoryFilters);
 }
 
 function setupForms() {
@@ -276,8 +806,14 @@ function setupForms() {
     const form = event.currentTarget;
     withBusy(form, async () => {
       const { situation, limit } = formData(form);
-      const data = await api("/api/advise", { scope: getScope(), situation, limit: Number(limit) });
+      showLoading($("#advise-result"), "Recalling lessons and writing a recommendation…");
+      const data = await api("/api/advise", {
+        scope: getScope(),
+        situation,
+        limit: Number(limit),
+      });
       renderAdvice(data);
+      showToast("Recommendation ready.", "success");
     });
   });
 
@@ -286,8 +822,14 @@ function setupForms() {
     const form = event.currentTarget;
     withBusy(form, async () => {
       const { query, limit } = formData(form);
-      const data = await api("/api/recall", { scope: getScope(), query, limit: Number(limit) });
-      renderHits($("#recall-result"), data.hits, data.block);
+      showLoading($("#recall-result"), "Searching memories…");
+      const data = await api("/api/recall", {
+        scope: getScope(),
+        query,
+        limit: Number(limit),
+      });
+      renderHits(data.hits, data.block);
+      showToast(`${data.hits.length} lesson${data.hits.length === 1 ? "" : "s"} recalled.`, "success");
     });
   });
 
@@ -296,8 +838,10 @@ function setupForms() {
     const form = event.currentTarget;
     withBusy(form, async () => {
       const { text } = formData(form);
+      showLoading($("#remember-result"), "Extracting a lesson and tags…");
       const data = await api("/api/remember", { scope: getScope(), text });
-      $("#remember-result").replaceChildren(el("div", { class: "card" }, el("h3", { text: "Result" }), jsonBlock(data)));
+      renderIngestResult(data);
+      showToast("Memory processed.", "success");
     });
   });
 
@@ -317,16 +861,36 @@ function setupForms() {
       };
       const container = $("#event-result");
       if (mode === "advise") {
+        showLoading(container, "Reading the event and writing advice…");
         const data = await api("/api/event/advise", body);
         const advice = el("div", {});
         container.replaceChildren(
-          el("p", { class: "muted small", text: `Situation: ${data.situation}` }),
+          el(
+            "div",
+            { class: "card" },
+            el("h2", { text: "Situation" }),
+            el("p", { class: "muted small", text: data.situation }),
+          ),
           advice,
         );
         renderAdvice(data, advice);
+        showToast("Advice ready.", "success");
       } else {
+        showLoading(container, "Saving event memories…");
         const result = await api("/api/event", body);
-        container.replaceChildren(el("div", { class: "card" }, el("h3", { text: "Saved" }), jsonBlock(result)));
+        const saved = el("div", { class: "card" }, el("h2", { text: "Event saved" }));
+        const added = result.added?.length ?? 0;
+        const skipped = result.skipped_reason;
+        saved.append(
+          el("p", {
+            class: "muted small",
+            text: skipped
+              ? `The event was skipped (${skipped}).`
+              : `${added} memor${added === 1 ? "y" : "ies"} added from this event.`,
+          }),
+        );
+        container.replaceChildren(saved);
+        showToast("Event processed.", "success");
       }
     });
   });
@@ -335,30 +899,58 @@ function setupForms() {
     withBusy($("#tab-memories"), refreshMemories);
   });
 
-  for (const [id, path] of [
-    ["#consolidate", "/api/consolidate"],
-    ["#prune", "/api/prune"],
+  for (const [selector, kind, path, label] of [
+    ["#consolidate", "consolidate", "/api/consolidate", "Consolidating memories…"],
+    ["#prune", "prune", "/api/prune", "Pruning old memories…"],
   ]) {
-    $(id).addEventListener("click", () => {
+    $(selector).addEventListener("click", () => {
       withBusy($("#tab-maintenance"), async () => {
+        showLoading($("#maintenance-result"), label);
         const data = await api(path, getScope());
-        $("#maintenance-result").replaceChildren(
-          el("div", { class: "card" }, el("h3", { text: path.split("/").pop() }), jsonBlock(data)),
-        );
+        renderMaintenanceResult(kind, data);
+        showToast(kind === "prune" ? "Pruned." : "Consolidated.", "success");
       });
     });
   }
 }
 
 async function loadConfig() {
-  const config = await api("/api/config");
-  $("#config").textContent = `db: ${config.db_path} · llm: ${config.llm_model} · embeddings: ${config.embedding_model}`;
+  const target = $("#config");
+  try {
+    const config = await api("/api/config");
+    target.replaceChildren(
+      el("span", { class: "status-dot online", "aria-hidden": "true" }),
+      el("span", { class: "config-item", title: config.db_path, text: shortPath(config.db_path) }),
+      el("span", { class: "config-item", title: config.llm_model, text: `llm ${config.llm_model}` }),
+      el("span", {
+        class: "config-item",
+        title: config.embedding_model,
+        text: `embed ${config.embedding_model}`,
+      }),
+    );
+  } catch (error) {
+    target.replaceChildren(
+      el("span", { class: "status-dot offline", "aria-hidden": "true" }),
+      el("span", { text: "API unavailable" }),
+    );
+    throw error;
+  }
+}
+
+function shortPath(path) {
+  if (!path) return "db —";
+  const parts = String(path).split("/");
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : String(path);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  setupTheme();
   loadScope();
   setupTabs();
   setupSamples();
+  setupFilters();
   setupForms();
-  loadConfig().catch((error) => showError(error.message));
+  loadConfig().catch(() => {
+    /* the offline indicator is already shown */
+  });
 });

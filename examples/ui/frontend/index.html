@@ -3,134 +3,397 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#5b5bd6" />
     <title>marma console</title>
+    <script>
+      // Apply the saved theme before the first paint to avoid a flash.
+      (() => {
+        try {
+          const saved = localStorage.getItem("marma.console.theme");
+          const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+        } catch (_) {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
-        <span class="logo">◆</span>
+        <span class="logo" aria-hidden="true">◆</span>
         <span class="name">marma</span>
         <span class="tag">console</span>
       </div>
-      <div id="config" class="muted"></div>
+      <div class="topbar-meta">
+        <div id="config" class="config muted" aria-live="polite">Connecting…</div>
+        <button
+          id="theme-toggle"
+          type="button"
+          class="icon-button"
+          aria-label="Toggle color theme"
+          title="Toggle color theme"
+        >
+          <span class="theme-icon" aria-hidden="true">◐</span>
+        </button>
+      </div>
     </header>
 
     <main class="layout">
-      <aside class="card scope-card">
-        <h3>Scope</h3>
-        <label>tenant_id <input id="scope-tenant" /></label>
-        <label>user_id <input id="scope-user" placeholder="optional" /></label>
-        <label>app_id <input id="scope-app" placeholder="optional" /></label>
-        <label>namespace <input id="scope-namespace" /></label>
-        <p class="muted small">Saved in this browser. Every action uses this scope.</p>
+      <aside class="sidebar">
+        <section class="card scope-card">
+          <div class="card-head">
+            <div>
+              <h2>Scope</h2>
+              <p class="muted small">Every action below runs in this scope.</p>
+            </div>
+          </div>
+          <div class="scope-pill" id="scope-summary">demo / default</div>
+          <label class="field">
+            tenant_id
+            <input id="scope-tenant" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            user_id
+            <input id="scope-user" placeholder="optional" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            app_id
+            <input id="scope-app" placeholder="optional" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            namespace
+            <input id="scope-namespace" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="scope-footer">
+            <span class="muted small">Saved in this browser.</span>
+            <button id="reset-scope" type="button" class="ghost small-button">Reset</button>
+          </div>
+        </section>
+
+        <section class="card tip-card">
+          <h2>Try this</h2>
+          <ol class="tips">
+            <li>Remember a few sample memories.</li>
+            <li>Ask for advice on the Lisbon trip.</li>
+            <li>Open <strong>Memories</strong> to inspect what was stored.</li>
+          </ol>
+        </section>
       </aside>
 
       <section class="content">
-        <nav class="tabs" role="tablist">
-          <button class="tab active" data-tab="advise">Advise</button>
-          <button class="tab" data-tab="recall">Recall</button>
-          <button class="tab" data-tab="remember">Remember</button>
-          <button class="tab" data-tab="event">Event</button>
-          <button class="tab" data-tab="memories">Memories</button>
-          <button class="tab" data-tab="maintenance">Maintenance</button>
+        <nav class="tabs" role="tablist" aria-label="Console sections">
+          <button
+            class="tab active"
+            id="tab-button-remember"
+            role="tab"
+            aria-selected="true"
+            aria-controls="tab-remember"
+            data-tab="remember"
+            tabindex="0"
+          >
+            Remember
+          </button>
+          <button
+            class="tab"
+            id="tab-button-recall"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-recall"
+            data-tab="recall"
+            tabindex="-1"
+          >
+            Recall
+          </button>
+          <button
+            class="tab"
+            id="tab-button-advise"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-advise"
+            data-tab="advise"
+            tabindex="-1"
+          >
+            Advice
+          </button>
+          <button
+            class="tab"
+            id="tab-button-event"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-event"
+            data-tab="event"
+            tabindex="-1"
+          >
+            Event
+          </button>
+          <button
+            class="tab"
+            id="tab-button-maintenance"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-maintenance"
+            data-tab="maintenance"
+            tabindex="-1"
+          >
+            Maintenance
+          </button>
+          <button
+            class="tab"
+            id="tab-button-memories"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-memories"
+            data-tab="memories"
+            tabindex="-1"
+          >
+            Memories
+          </button>
         </nav>
 
-        <div class="panel active" id="tab-advise">
-          <form id="advise-form" class="card">
-            <h3>What should I do in this situation?</h3>
-            <p class="muted small">
-              Recalls matching lessons and synthesizes a recommendation from them.
-            </p>
-            <textarea name="situation" rows="3">booking a flight to Lisbon for a work trip</textarea>
-            <div class="row">
-              <label>limit <input type="number" name="limit" value="5" min="1" max="20" /></label>
-              <button type="submit" class="primary">Get recommendation</button>
-            </div>
-          </form>
-          <div id="advise-result"></div>
-        </div>
-
-        <div class="panel" id="tab-recall">
-          <form id="recall-form" class="card">
-            <h3>Recall lessons</h3>
-            <input name="query" value="expense reimbursement for a flight" class="wide" />
-            <div class="row">
-              <label>limit <input type="number" name="limit" value="5" min="1" max="20" /></label>
-              <button type="submit" class="primary">Recall</button>
-            </div>
-          </form>
-          <div id="recall-result"></div>
-        </div>
-
-        <div class="panel" id="tab-remember">
+        <div
+          class="panel active"
+          id="tab-remember"
+          role="tabpanel"
+          aria-labelledby="tab-button-remember"
+          tabindex="0"
+        >
           <form id="remember-form" class="card">
-            <h3>Remember a fact or experience</h3>
-            <textarea name="text" rows="4">Refunds over $500 need manager approval before they are issued.</textarea>
-            <div class="row">
+            <div class="card-head">
+              <div>
+                <h2>Remember a fact or experience</h2>
+                <p class="muted small">
+                  marma enriches the text into a trigger and lesson, then tags it automatically.
+                </p>
+              </div>
+            </div>
+            <label class="field block">
+              Text
+              <textarea name="text" rows="4">Refunds over $500 need manager approval before they are issued.</textarea>
+            </label>
+            <div class="form-footer">
+              <span class="muted small">Duplicate or similar memories may be merged.</span>
               <button type="submit" class="primary">Remember</button>
             </div>
           </form>
           <div class="card">
-            <h3>Sample memories</h3>
-            <p class="muted small">Click one to load it into the box above.</p>
+            <div class="card-head">
+              <div>
+                <h2>Sample memories</h2>
+                <p class="muted small">Click one to load it into the box above.</p>
+              </div>
+            </div>
             <div id="samples" class="chips"></div>
           </div>
-          <div id="remember-result"></div>
+          <div id="remember-result" class="results" aria-live="polite"></div>
         </div>
-
-        <div class="panel" id="tab-event">
-          <form id="event-form" class="card">
-            <h3>Calendar event</h3>
-            <p class="muted small">
-              Use it to save memories from the event, or to ask for advice about it. Time is
-              not used yet.
-            </p>
-            <label class="block">title <input name="title" value="Client visit to Lisbon" class="wide" /></label>
-            <label class="block">description
-              <textarea name="description" rows="3">Bring the demo laptop and confirm hotel check-in.</textarea>
-            </label>
-            <div class="row">
-              <label>location <input name="location" value="Lisbon" class="wide-inline" /></label>
-              <label>attendees <input name="attendees" value="Maria, Ravi" class="wide-inline" /></label>
+        <div
+          class="panel"
+          id="tab-recall"
+          role="tabpanel"
+          aria-labelledby="tab-button-recall"
+          tabindex="0"
+        >
+          <form id="recall-form" class="card">
+            <div class="card-head">
+              <div>
+                <h2>Recall lessons</h2>
+                <p class="muted small">
+                  Search stored memories and preview the prompt block marma would inject.
+                </p>
+              </div>
             </div>
-            <div class="row">
-              <label>event_type <input name="event_type" value="calendar" /></label>
-              <button type="submit" name="mode" value="save" class="primary">Save as memories</button>
-              <button type="submit" name="mode" value="advise">Get advice for this event</button>
+            <label class="field block">
+              Query
+              <input name="query" value="expense reimbursement for a flight" />
+            </label>
+            <div class="form-footer">
+              <label class="inline-field">
+                limit
+                <input type="number" name="limit" value="5" min="1" max="20" />
+              </label>
+              <button type="submit" class="primary">Recall</button>
             </div>
           </form>
-          <div id="event-result"></div>
+          <div id="recall-result" class="results" aria-live="polite"></div>
         </div>
-
-        <div class="panel" id="tab-memories">
+        <div
+          class="panel"
+          id="tab-advise"
+          role="tabpanel"
+          aria-labelledby="tab-button-advise"
+          tabindex="0"
+        >
+          <form id="advise-form" class="card">
+            <div class="card-head">
+              <div>
+                <h2>What should I do in this situation?</h2>
+                <p class="muted small">
+                  Recalls matching lessons and synthesizes a recommendation from them.
+                </p>
+              </div>
+            </div>
+            <label class="field block">
+              Situation
+              <textarea name="situation" rows="3">booking a flight to Lisbon for a work trip</textarea>
+            </label>
+            <div class="form-footer">
+              <label class="inline-field">
+                limit
+                <input type="number" name="limit" value="5" min="1" max="20" />
+              </label>
+              <button type="submit" class="primary">Get recommendation</button>
+            </div>
+          </form>
+          <div id="advise-result" class="results" aria-live="polite"></div>
+        </div>
+        <div
+          class="panel"
+          id="tab-event"
+          role="tabpanel"
+          aria-labelledby="tab-button-event"
+          tabindex="0"
+        >
+          <form id="event-form" class="card">
+            <div class="card-head">
+              <div>
+                <h2>Event or interaction</h2>
+                <p class="muted small">
+                  Save memories from anything that happens — a calendar invite, support
+                  conversation, purchase, trip, or other interaction — or ask for advice about it.
+                  The timestamp is not used yet.
+                </p>
+              </div>
+            </div>
+            <label class="field block">
+              Title
+              <input name="title" value="Client visit to Lisbon" />
+            </label>
+            <label class="field block">
+              Description
+              <textarea name="description" rows="3">Bring the demo laptop and confirm hotel check-in.</textarea>
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                Location
+                <input name="location" value="Lisbon" />
+              </label>
+              <label class="field">
+                Attendees
+                <input name="attendees" value="Maria, Ravi" placeholder="Comma separated" />
+              </label>
+            </div>
+            <label class="field event-type-field">
+              Event type
+              <input
+                name="event_type"
+                value="calendar"
+                list="event-types"
+                placeholder="calendar, support_ticket, purchase, trip…"
+                title="Pick a suggestion or type a custom event type"
+              />
+              <datalist id="event-types">
+                <option value="calendar"></option>
+                <option value="support_ticket"></option>
+                <option value="purchase"></option>
+                <option value="trip"></option>
+                <option value="meeting"></option>
+              </datalist>
+              <span class="hint">
+                Pick a suggestion or type your own — event types are free-form.
+              </span>
+            </label>
+            <div class="form-footer">
+              <span class="muted small">
+                Events can describe any interaction, not just calendar entries.
+              </span>
+              <div class="button-group">
+                <button type="submit" name="mode" value="advise">Get advice</button>
+                <button type="submit" name="mode" value="save" class="primary">
+                  Save as memories
+                </button>
+              </div>
+            </div>
+          </form>
+          <div id="event-result" class="results" aria-live="polite"></div>
+        </div>
+        <div
+          class="panel"
+          id="tab-maintenance"
+          role="tabpanel"
+          aria-labelledby="tab-button-maintenance"
+          tabindex="0"
+        >
           <div class="card">
-            <div class="row between">
-              <h3>Stored memories</h3>
+            <div class="card-head">
+              <div>
+                <h2>Maintenance</h2>
+                <p class="muted small">
+                  Consolidate expires, merges, and decays memories. Prune deletes old expired or
+                  superseded records.
+                </p>
+              </div>
+            </div>
+            <div class="form-footer">
+              <span class="muted small">These actions only affect the current scope.</span>
+              <div class="button-group">
+                <button id="prune" type="button">Prune</button>
+                <button id="consolidate" type="button" class="primary">Consolidate</button>
+              </div>
+            </div>
+          </div>
+          <div id="maintenance-result" class="results" aria-live="polite"></div>
+        </div>
+        <div
+          class="panel"
+          id="tab-memories"
+          role="tabpanel"
+          aria-labelledby="tab-button-memories"
+          tabindex="0"
+        >
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Stored memories</h2>
+                <p id="memories-count" class="muted small">Loading memories…</p>
+              </div>
               <button id="refresh-memories" type="button">Refresh</button>
             </div>
-            <div id="memories-table"></div>
-          </div>
-        </div>
-
-        <div class="panel" id="tab-maintenance">
-          <div class="card">
-            <h3>Maintenance</h3>
-            <p class="muted small">
-              Consolidate expires, merges, and decays memories. Prune deletes old expired or
-              superseded records.
-            </p>
-            <div class="row">
-              <button id="consolidate" type="button" class="primary">Consolidate</button>
-              <button id="prune" type="button">Prune</button>
+            <div class="filters">
+              <label class="field grow">
+                Search
+                <input
+                  id="memories-search"
+                  type="search"
+                  placeholder="Filter by trigger, lesson, tag, or scope…"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="field">
+                Status
+                <select id="memories-status">
+                  <option value="">All statuses</option>
+                  <option value="active">Active</option>
+                  <option value="superseded">Superseded</option>
+                  <option value="expired">Expired</option>
+                </select>
+              </label>
+              <label class="field">
+                Tag
+                <select id="memories-tag">
+                  <option value="">All tags</option>
+                </select>
+              </label>
             </div>
+            <div id="memories-table" class="table-wrap"></div>
           </div>
-          <div id="maintenance-result"></div>
         </div>
       </section>
     </main>
 
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
     <script src="/static/app.js"></script>
   </body>
