@@ -1,4 +1,5 @@
-from collections.abc import Callable, Sequence
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -8,6 +9,7 @@ from marma import maintenance
 from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
     EventPayload,
+    ExplicitMemory,
     Horizon,
     MemoryStatus,
     RecallHit,
@@ -29,6 +31,21 @@ from marma.reconciliation import (
 from marma.salience import SalienceGate, event_to_text
 from marma.synthesis import Recommendation, synthesize
 
+logger = logging.getLogger(__name__)
+
+MAX_MEMORY_CHARS = 500
+MAX_TAGS_PER_MEMORY = 4
+MAX_TAG_VOCABULARY = 15
+
+EXPLICIT_MEMORY_PROMPT = """The user explicitly asked to remember the text you receive.
+Store it as one memory.
+- trigger_condition: the situation in which this memory is useful, in under 12 words.
+- lesson: the memory itself, concise and faithful to the text. Do not add facts.
+- tags: up to 3 short lowercase topic tags. Prefer existing tags when one fits.
+  At most {remaining} new tags may be created overall.
+
+Existing tags: {existing}"""
+
 
 class IngestResult(BaseModel):
     skipped_reason: str | None = None
@@ -40,6 +57,35 @@ class IngestResult(BaseModel):
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _clean_tags(tags: Sequence[str]) -> list[str]:
+    """Trim, drop blanks, and de-duplicate tags case-insensitively."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        value = tag.strip()
+        key = value.casefold()
+        if value and key not in seen:
+            seen.add(key)
+            cleaned.append(value)
+    return cleaned
+
+
+def _choose_tags(candidates: Sequence[str], vocabulary: Mapping[str, str]) -> list[str]:
+    """Pick up to MAX_TAGS_PER_MEMORY tags without exceeding MAX_TAG_VOCABULARY overall."""
+    known = set(vocabulary)
+    chosen: list[str] = []
+    for tag in _clean_tags(candidates):
+        key = tag.casefold()
+        if key not in known:
+            if len(known) >= MAX_TAG_VOCABULARY:
+                continue
+            known.add(key)
+        chosen.append(tag)
+        if len(chosen) == MAX_TAGS_PER_MEMORY:
+            break
+    return chosen
 
 
 class MarmaEngine:
@@ -97,17 +143,73 @@ class MarmaEngine:
         await self._store.delete(owned)
         return len(owned)
 
-    async def store_memory(self, scope: Scope, text: str) -> WisdomRecord:
-        """Store text as a memory verbatim, without LLM extraction.
+    async def store_memory(
+        self,
+        scope: Scope,
+        text: str,
+        *,
+        tags: Sequence[str] = (),
+    ) -> WisdomRecord:
+        """Store a memory the user explicitly asked for. It is never dropped.
 
-        Callers decide what the text says and how to phrase it; marma stores it
-        as written and uses it as both the record's trigger and its lesson.
+        The LLM enriches the trigger, lesson, and tags. If enrichment fails or
+        returns nothing usable, the text is stored as written.
         """
-        candidate = WisdomCandidate(trigger_condition=text, lesson=text, salience=1.0)
+        if len(text) > MAX_MEMORY_CHARS:
+            raise ValueError(f"Memory must be {MAX_MEMORY_CHARS} characters or fewer.")
+
+        vocabulary = await self._tag_vocabulary(scope)
+        trigger = lesson = text
+        suggested: list[str] = []
+        enriched = await self._enrich_explicit(text, vocabulary)
+        if enriched is not None:
+            trigger = enriched.trigger_condition.strip() or text
+            lesson = enriched.lesson.strip() or text
+            suggested = enriched.tags
+
+        candidate = WisdomCandidate(
+            trigger_condition=trigger,
+            lesson=lesson,
+            salience=1.0,
+            tags=_choose_tags([*tags, *suggested], vocabulary),
+        )
         record = _new_record(scope, candidate, self._clock())
-        embedding = (await self._embedder.embed([text]))[0]
+        embedding = (await self._embedder.embed([trigger]))[0]
         await self._store.add(record, embedding)
         return record
+
+    async def _enrich_explicit(
+        self, text: str, vocabulary: Mapping[str, str]
+    ) -> ExplicitMemory | None:
+        remaining = MAX_TAG_VOCABULARY - len(vocabulary)
+        existing = ", ".join(sorted(vocabulary.values())) or "none"
+        try:
+            return await self._llm.extract(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": EXPLICIT_MEMORY_PROMPT.format(
+                            remaining=max(remaining, 0), existing=existing
+                        ),
+                    },
+                    {"role": "user", "content": text},
+                ],
+                response_model=ExplicitMemory,
+            )
+        except Exception:
+            logger.warning(
+                "Could not enrich explicit memory; storing it as written.", exc_info=True
+            )
+            return None
+
+    async def _tag_vocabulary(self, scope: Scope, exclude_id: str | None = None) -> dict[str, str]:
+        vocabulary: dict[str, str] = {}
+        for record in await self.list_memories(scope):
+            if record.id == exclude_id:
+                continue
+            for tag in record.tags:
+                vocabulary.setdefault(tag.casefold(), tag)
+        return vocabulary
 
     async def update_memory(
         self,
@@ -116,6 +218,7 @@ class MarmaEngine:
         *,
         trigger_condition: str | None = None,
         lesson: str | None = None,
+        tags: Sequence[str] | None = None,
     ) -> WisdomRecord | None:
         record = await self._store.get(record_id)
         if record is None or record.scope != scope or record.status != MemoryStatus.ACTIVE:
@@ -126,6 +229,9 @@ class MarmaEngine:
             changes["trigger_condition"] = trigger_condition
         if lesson is not None:
             changes["lesson"] = lesson
+        if tags is not None:
+            vocabulary = await self._tag_vocabulary(scope, exclude_id=record_id)
+            changes["tags"] = _choose_tags(tags, vocabulary)
         updated = record.model_copy(update=changes)
 
         embedding = None
@@ -286,6 +392,7 @@ def _new_record(scope: Scope, candidate: WisdomCandidate, now: datetime) -> Wisd
         scope=scope,
         trigger_condition=candidate.trigger_condition,
         lesson=candidate.lesson,
+        tags=candidate.tags,
         salience=candidate.salience,
         horizon=horizon,
         created_at=now,

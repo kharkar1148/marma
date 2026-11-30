@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -96,6 +97,40 @@ async def test_text_search_uses_stemming(tmp_path: Path) -> None:
     await store.add(record, [1.0, 0.0])
     hits = await store.text_search(SCOPE, "migration", limit=5)
     assert [hit.id for hit, _ in hits] == [record.id]
+    await store.close()
+
+
+async def test_tags_round_trip_and_update(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    record = make_record(tags=["travel", "budget"])
+    await store.add(record, [1.0, 0.0])
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.tags == ["travel", "budget"]
+
+    await store.update(record.model_copy(update={"tags": ["health"]}))
+    updated = await store.get(record.id)
+    assert updated is not None
+    assert updated.tags == ["health"]
+    await store.close()
+
+
+async def test_existing_database_gains_tags_column(tmp_path: Path) -> None:
+    path = tmp_path / "marma.db"
+    first = open_store(path)
+    await first.close()
+
+    connection = sqlite3.connect(path)
+    connection.execute("ALTER TABLE memories DROP COLUMN tags")
+    connection.commit()
+    connection.close()
+
+    store = open_store(path)
+    record = make_record()
+    await store.add(record, [1.0, 0.0])
+    stored = await store.get(record.id)
+    assert stored is not None
+    assert stored.tags == []
     await store.close()
 
 

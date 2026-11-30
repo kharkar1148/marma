@@ -1,7 +1,19 @@
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from marma.engine import MarmaEngine
-from marma.models import EventPayload, Horizon, MemoryStatus, Scope, WisdomCandidate, WisdomRecord
+import pytest
+from pydantic import BaseModel
+
+from marma.engine import MAX_MEMORY_CHARS, MarmaEngine
+from marma.models import (
+    EventPayload,
+    ExplicitMemory,
+    Horizon,
+    MemoryStatus,
+    Scope,
+    WisdomCandidate,
+    WisdomRecord,
+)
 from marma.reconciliation import (
     ExtractionResult,
     ReconciliationAction,
@@ -318,30 +330,139 @@ async def test_update_memory_ignores_other_scopes() -> None:
     assert stored.lesson == "theirs"
 
 
-async def test_store_memory_saves_text_verbatim_without_llm() -> None:
+class BrokenLLM:
+    async def extract[T: BaseModel](
+        self,
+        *,
+        messages: Sequence[Mapping[str, str]],
+        response_model: type[T],
+    ) -> T:
+        raise RuntimeError("LLM unavailable")
+
+
+async def test_store_memory_uses_llm_to_enrich_trigger_and_tags() -> None:
     store = InMemoryStore()
-    llm = FakeLLM()
-    embedder = FakeEmbedder({"Keep dining out under 150": [1.0, 0.0, 0.0]})
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="planning a month of spending",
+            lesson="Keep dining out under 150 a month",
+            tags=["budget", "food"],
+        )
+    )
+    embedder = FakeEmbedder({"planning a month of spending": [1.0, 0.0, 0.0]})
     engine = MarmaEngine(store=store, llm=llm, embedder=embedder, clock=lambda: NOW)
 
     record = await engine.store_memory(SCOPE, "Keep dining out under 150")
 
-    assert llm.calls == []
+    assert llm.calls == [ExplicitMemory]
     stored = await store.get(record.id)
     assert stored is not None
-    assert stored.lesson == "Keep dining out under 150"
-    assert stored.trigger_condition == "Keep dining out under 150"
+    assert stored.trigger_condition == "planning a month of spending"
+    assert stored.lesson == "Keep dining out under 150 a month"
+    assert stored.tags == ["budget", "food"]
     assert stored.salience == 1.0
     assert stored.scope == SCOPE
 
 
-async def test_store_memory_keeps_caller_phrasing() -> None:
+async def test_store_memory_keeps_short_text_when_llm_fails() -> None:
     store = InMemoryStore()
-    text = "Plan: Learn Spanish - 30 minutes a day"
-    embedder = FakeEmbedder({text: [1.0, 0.0, 0.0]})
-    engine = MarmaEngine(store=store, llm=FakeLLM(), embedder=embedder, clock=lambda: NOW)
+    embedder = FakeEmbedder({"ok": [1.0, 0.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=BrokenLLM(), embedder=embedder, clock=lambda: NOW)
+
+    record = await engine.store_memory(SCOPE, "ok")
+
+    assert record.lesson == "ok"
+    assert record.trigger_condition == "ok"
+    assert record.tags == []
+
+
+async def test_store_memory_rejects_text_over_limit_before_calling_llm() -> None:
+    llm = FakeLLM()
+    engine = MarmaEngine(
+        store=InMemoryStore(), llm=llm, embedder=FakeEmbedder({}), clock=lambda: NOW
+    )
+
+    with pytest.raises(ValueError):
+        await engine.store_memory(SCOPE, "x" * (MAX_MEMORY_CHARS + 1))
+
+    assert llm.calls == []
+
+
+async def test_store_memory_caps_tags_per_memory() -> None:
+    text = "Keep dining out under 150"
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting",
+            lesson=text,
+            tags=["a", "b", "c", "d", "e", "f"],
+        )
+    )
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
 
     record = await engine.store_memory(SCOPE, text)
 
-    assert record.lesson == text
-    assert record.trigger_condition == text
+    assert record.tags == ["a", "b", "c", "d"]
+
+
+async def test_store_memory_caps_total_tag_vocabulary() -> None:
+    store = InMemoryStore()
+    for index in range(15):
+        existing = WisdomRecord(
+            scope=SCOPE,
+            trigger_condition=f"situation {index}",
+            lesson="lesson",
+            tags=[f"tag{index}"],
+            salience=1.0,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        await store.add(existing, [1.0, 0.0, 0.0])
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting",
+            lesson="Keep dining out under 150",
+            tags=["tag3", "brand-new"],
+        )
+    )
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder({"budgeting": [1.0, 0.0, 0.0]}),
+        clock=lambda: NOW,
+    )
+
+    record = await engine.store_memory(SCOPE, "Keep dining out under 150")
+
+    assert record.tags == ["tag3"]
+
+
+async def test_store_memory_cleans_caller_tags() -> None:
+    store = InMemoryStore()
+    text = "Keep dining out under 150"
+    embedder = FakeEmbedder({text: [1.0, 0.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=BrokenLLM(), embedder=embedder, clock=lambda: NOW)
+
+    record = await engine.store_memory(SCOPE, text, tags=[" Budget ", "budget", "", "travel"])
+
+    assert record.tags == ["Budget", "travel"]
+
+
+async def test_update_memory_replaces_tags() -> None:
+    store = InMemoryStore()
+    text = "Keep dining out under 150"
+    embedder = FakeEmbedder({text: [1.0, 0.0, 0.0]})
+    engine = MarmaEngine(store=store, llm=BrokenLLM(), embedder=embedder, clock=lambda: NOW)
+    record = await engine.store_memory(SCOPE, text, tags=["budget"])
+
+    updated = await engine.update_memory(SCOPE, record.id, tags=["finance"])
+    assert updated is not None
+    assert updated.tags == ["finance"]
+
+    unchanged = await engine.update_memory(SCOPE, record.id, lesson="edited")
+    assert unchanged is not None
+    assert unchanged.tags == ["finance"]

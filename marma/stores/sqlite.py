@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Collection, Sequence
 from datetime import datetime
@@ -14,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    Text,
     and_,
     bindparam,
     delete,
@@ -52,6 +54,7 @@ memories = Table(
     Column("namespace", String, nullable=False),
     Column("trigger_condition", String, nullable=False),
     Column("lesson", String, nullable=False),
+    Column("tags", Text, nullable=False, server_default="[]"),
     Column("salience", Float, nullable=False),
     Column("horizon", String, nullable=False),
     Column("status", String, nullable=False),
@@ -112,6 +115,7 @@ def _record_values(record: WisdomRecord) -> dict[str, Any]:
         "namespace": record.scope.namespace,
         "trigger_condition": record.trigger_condition,
         "lesson": record.lesson,
+        "tags": json.dumps(record.tags),
         "salience": record.salience,
         "horizon": record.horizon.value,
         "status": record.status.value,
@@ -136,6 +140,7 @@ def _row_to_record(row: Row[Any]) -> WisdomRecord:
         ),
         trigger_condition=values["trigger_condition"],
         lesson=values["lesson"],
+        tags=json.loads(values["tags"]) if values["tags"] else [],
         salience=values["salience"],
         horizon=Horizon(values["horizon"]),
         status=MemoryStatus(values["status"]),
@@ -174,6 +179,11 @@ class SQLiteStore:
         with engine.connect() as conn:
             conn.exec_driver_sql("PRAGMA journal_mode=WAL")
             metadata.create_all(conn)
+            columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(memories)")}
+            if "tags" not in columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE memories ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'"
+                )
             conn.exec_driver_sql(_FTS_DDL)
             for key, value in expected.items():
                 stored = conn.execute(

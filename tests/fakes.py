@@ -3,6 +3,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel
 
+from marma.models import ExplicitMemory
 from marma.reconciliation import ExtractionResult, ReconciliationPlan
 from marma.synthesis import Recommendation
 
@@ -14,10 +15,13 @@ class FakeLLM:
         candidates: ExtractionResult | None = None,
         plan: ReconciliationPlan | None = None,
         recommendation: Recommendation | None = None,
+        explicit: ExplicitMemory | None = None,
     ) -> None:
         self._responses: dict[type[BaseModel], BaseModel] = {}
         if candidates is not None:
             self._responses[ExtractionResult] = candidates
+        if explicit is not None:
+            self._responses[ExplicitMemory] = explicit
         if plan is not None:
             self._responses[ReconciliationPlan] = plan
         if recommendation is not None:

@@ -37,12 +37,19 @@ class EventPayload(BaseModel):
     occurred_at: datetime | None = None
 
 
+class ExplicitMemory(BaseModel):
+    trigger_condition: str = ""
+    lesson: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
 class WisdomCandidate(BaseModel):
     trigger_condition: str
     lesson: str
     salience: float = Field(ge=0.0, le=1.0)
     horizon: Horizon = Horizon.LONG_TERM
     ttl_seconds: int | None = Field(default=None, gt=0)
+    tags: list[str] = Field(default_factory=list)
 
 
 class WisdomRecord(BaseModel):
@@ -50,6 +57,7 @@ class WisdomRecord(BaseModel):
     scope: Scope
     trigger_condition: str
     lesson: str
+    tags: list[str] = Field(default_factory=list)
     salience: float = Field(ge=0.0, le=1.0)
     horizon: Horizon = Horizon.LONG_TERM
     status: MemoryStatus = MemoryStatus.ACTIVE
