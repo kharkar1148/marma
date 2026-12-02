@@ -115,23 +115,25 @@ async def test_tags_round_trip_and_update(tmp_path: Path) -> None:
     await store.close()
 
 
-async def test_existing_database_gains_tags_column(tmp_path: Path) -> None:
+async def test_database_migrations_run_on_open(tmp_path: Path) -> None:
     path = tmp_path / "marma.db"
-    first = open_store(path)
-    await first.close()
+    store = open_store(path)
+    await store.close()
 
     connection = sqlite3.connect(path)
-    connection.execute("ALTER TABLE memories DROP COLUMN tags")
-    connection.commit()
-    connection.close()
+    try:
+        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
+        assert revision == ("0001_initial",)
+        assert "tags" in columns
+        assert connection.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'memories_fts'"
+        ).fetchone() is not None
+    finally:
+        connection.close()
 
-    store = open_store(path)
-    record = make_record()
-    await store.add(record, [1.0, 0.0])
-    stored = await store.get(record.id)
-    assert stored is not None
-    assert stored.tags == []
-    await store.close()
+    reopened = open_store(path)
+    await reopened.close()
 
 
 async def test_text_search_treats_input_as_data(tmp_path: Path) -> None:

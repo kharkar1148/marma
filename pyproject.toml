@@ -11,10 +11,12 @@ dependencies = [
     "openai>=1.60",
     "sqlalchemy[asyncio] (>=2.1.9,<3.0.0)",
     "aiosqlite (>=0.22.1,<0.23.0)",
+    "alembic>=1.14,<2.0",
 ]
 
 [tool.poetry]
 packages = [{ include = "marma" }]
+include = [{ path = "marma/stores/migrations/script.py.mako", format = ["sdist", "wheel"] }]
 
 [dependency-groups]
 dev = [

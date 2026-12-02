@@ -31,6 +31,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from marma.errors import ConfigurationError, MarmaError
 from marma.models import Horizon, MemoryStatus, Scope, WisdomRecord
+from marma.stores.migrations.runner import upgrade_schema
 from marma.vectors import cosine_similarities
 
 _TOKEN_PATTERN = re.compile(r"\w+")
@@ -75,16 +76,6 @@ Index(
     memories.c.user_id,
     memories.c.status,
 )
-
-# FTS5 has no SQLAlchemy construct, so the virtual table is created with raw DDL.
-_FTS_DDL = """
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    id UNINDEXED,
-    text,
-    tokenize = 'porter unicode61'
-)
-"""
-
 
 def _fmt(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
@@ -178,13 +169,7 @@ class SQLiteStore:
         expected = {"embedding_model": embedding_model, "dimensions": str(dimensions)}
         with engine.connect() as conn:
             conn.exec_driver_sql("PRAGMA journal_mode=WAL")
-            metadata.create_all(conn)
-            columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(memories)")}
-            if "tags" not in columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE memories ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'"
-                )
-            conn.exec_driver_sql(_FTS_DDL)
+            upgrade_schema(conn)
             for key, value in expected.items():
                 stored = conn.execute(
                     select(meta.c.value).where(meta.c.key == key)

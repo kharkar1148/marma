@@ -274,7 +274,7 @@ Expired records that haven't been consolidated yet are still `active` in storage
 
 ## 9. SQLite storage
 
-Tables and indexes created by `SQLiteStore`. The database runs in WAL mode.
+Tables and indexes created by Alembic migrations packaged with Marma. Pending migrations run when `SQLiteStore` opens the database. The database runs in WAL mode.
 
 ```mermaid
 erDiagram
