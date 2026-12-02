@@ -1,0 +1,33 @@
+version: 2.1
+
+jobs:
+  test:
+    docker:
+      - image: cimg/python:3.13
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - poetry-v1-{{ checksum "pyproject.toml" }}-{{ checksum "poetry.lock" }}
+            - poetry-v1-{{ checksum "pyproject.toml" }}-
+      - run:
+          name: Install Poetry
+          command: pip install poetry==2.2.1
+      - run:
+          name: Install dependencies
+          command: |
+            poetry config virtualenvs.in-project true
+            poetry install --no-interaction --with dev
+      - save_cache:
+          key: poetry-v1-{{ checksum "pyproject.toml" }}-{{ checksum "poetry.lock" }}
+          paths:
+            - .venv
+            - ~/.cache/pypoetry
+      - run:
+          name: Run tests
+          command: poetry run pytest
+
+workflows:
+  test:
+    jobs:
+      - test
