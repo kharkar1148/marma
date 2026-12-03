@@ -200,6 +200,33 @@ def memories() -> Any:
     return jsonify(load_memories(tenant_id))
 
 
+@app.post("/api/memories/delete")
+def delete_memories() -> Any:
+    payload = body()
+    ids = payload.get("ids")
+    if ids is None and payload.get("id"):
+        ids = [payload["id"]]
+    if not isinstance(ids, list) or not ids:
+        raise ValueError("expected a non-empty list of memory ids")
+    ids = [str(record_id) for record_id in ids if record_id]
+
+    tenant_id = str((payload.get("scope") or {}).get("tenant_id") or "demo")
+    scopes: dict[tuple[str, str | None, str | None, str], list[str]] = {}
+    with Session(listing_engine) as session:
+        statement = select(MemoryRow).where(
+            MemoryRow.id.in_(ids), MemoryRow.tenant_id == tenant_id
+        )
+        for row in session.scalars(statement):
+            key = (row.tenant_id, row.user_id, row.app_id, row.namespace)
+            scopes.setdefault(key, []).append(row.id)
+
+    deleted = 0
+    for (tenant, user, app, namespace), record_ids in scopes.items():
+        scope = Scope(tenant_id=tenant, user_id=user, app_id=app, namespace=namespace)
+        deleted += run(engine.forget(scope, record_ids))
+    return jsonify({"deleted": deleted})
+
+
 @app.errorhandler(HTTPException)
 def http_error(error: HTTPException) -> Any:
     return jsonify(error=error.description), error.code
