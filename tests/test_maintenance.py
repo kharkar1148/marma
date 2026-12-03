@@ -1,9 +1,17 @@
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from marma import maintenance
 from marma.engine import MarmaEngine
 from marma.maintenance import MaintenanceConfig
-from marma.models import Horizon, MemoryStatus, Scope, WisdomRecord
+from marma.models import (
+    Horizon,
+    MemoryLink,
+    MemoryLinkType,
+    MemoryStatus,
+    Scope,
+    WisdomRecord,
+)
 from marma.protocols import MemoryStore
 from marma.stores.memory import InMemoryStore
 from tests.fakes import FakeEmbedder, FakeLLM
@@ -25,6 +33,8 @@ def make_record(
     updated_at: datetime | None = None,
     expires_at: datetime | None = None,
     trigger: str = "deploy fails",
+    abstraction_level: Literal[0, 1] = 0,
+    links: list[MemoryLink] | None = None,
 ) -> WisdomRecord:
     return WisdomRecord(
         scope=scope,
@@ -37,6 +47,8 @@ def make_record(
         created_at=created_at,
         updated_at=updated_at or created_at,
         expires_at=expires_at,
+        abstraction_level=abstraction_level,
+        links=links or [],
     )
 
 
@@ -80,7 +92,10 @@ async def test_near_duplicates_merge_into_stronger_record(store: MemoryStore) ->
     retired = await store.get(weak.id)
     assert retired is not None
     assert retired.status == MemoryStatus.SUPERSEDED
-    assert retired.superseded_by == strong.id
+    assert any(
+        link.type == MemoryLinkType.SUPERSEDED_BY and link.memory_id == strong.id
+        for link in retired.links
+    )
 
 
 async def test_different_horizons_are_not_merged(store: MemoryStore) -> None:
@@ -95,6 +110,39 @@ async def test_different_horizons_are_not_merged(store: MemoryStore) -> None:
 
     report = await maintenance.consolidate(store, now=NOW, config=CONFIG, scope=SCOPE)
     assert report.merged == []
+
+
+async def test_different_abstraction_levels_are_not_merged(store: MemoryStore) -> None:
+    specific = make_record(trigger="managing a subscription")
+    generic = make_record(trigger="managing a subscription", abstraction_level=1)
+    await store.add(specific, [1.0, 0.0])
+    await store.add(generic, [1.0, 0.0])
+
+    report = await maintenance.consolidate(store, now=NOW, config=CONFIG, scope=SCOPE)
+
+    assert report.merged == []
+    assert len(await store.list_active(SCOPE)) == 2
+
+
+async def test_merging_specific_memories_repoints_generic_support_link(store: MemoryStore) -> None:
+    survivor = make_record(reinforcement_count=3, trigger="subscription renewal")
+    duplicate = make_record(trigger="subscription renewals")
+    generic = make_record(
+        abstraction_level=1,
+        trigger="auto-renewing subscriptions",
+        links=[MemoryLink(type=MemoryLinkType.SUPPORTED_BY, memory_id=duplicate.id)],
+    )
+    await store.add(survivor, [1.0, 0.0])
+    await store.add(duplicate, [1.0, 0.01])
+    await store.add(generic, [0.0, 1.0])
+
+    await maintenance.consolidate(store, now=NOW, config=CONFIG, scope=SCOPE)
+
+    updated_generic = await store.get(generic.id)
+    assert updated_generic is not None
+    assert updated_generic.links == [
+        MemoryLink(type=MemoryLinkType.SUPPORTED_BY, memory_id=survivor.id)
+    ]
 
 
 async def test_dissimilar_records_are_not_merged(store: MemoryStore) -> None:

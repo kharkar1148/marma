@@ -3,13 +3,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, text
 
 from marma.errors import ConfigurationError, MarmaError
-from marma.models import Horizon, Scope, WisdomRecord
+from marma.models import Horizon, MemoryLink, MemoryLinkType, Scope, WisdomRecord
 from marma.stores.sqlite import SQLiteStore
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 SCOPE = Scope(tenant_id="t1", user_id="u1", app_id=None)
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "marma" / "stores" / "migrations"
 
 
 def make_record(**overrides: object) -> WisdomRecord:
@@ -115,6 +119,20 @@ async def test_tags_round_trip_and_update(tmp_path: Path) -> None:
     await store.close()
 
 
+async def test_abstraction_level_and_links_round_trip(tmp_path: Path) -> None:
+    store = open_store(tmp_path / "marma.db")
+    record = make_record(
+        abstraction_level=1,
+        links=[MemoryLink(type=MemoryLinkType.SUPPORTED_BY, memory_id="specific-id")],
+    )
+
+    await store.add(record, [1.0, 0.0])
+    stored = await store.get(record.id)
+
+    assert stored == record
+    await store.close()
+
+
 async def test_database_migrations_run_on_open(tmp_path: Path) -> None:
     path = tmp_path / "marma.db"
     store = open_store(path)
@@ -124,16 +142,52 @@ async def test_database_migrations_run_on_open(tmp_path: Path) -> None:
     try:
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
         columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
-        assert revision == ("0001_initial",)
-        assert "tags" in columns
-        assert connection.execute(
-            "SELECT name FROM sqlite_master WHERE name = 'memories_fts'"
-        ).fetchone() is not None
+        assert revision == ("0002_generalized_memories",)
+        assert {"tags", "abstraction_level", "links"} <= columns
+        assert "superseded_by" not in columns
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'memories_fts'"
+            ).fetchone()
+            is not None
+        )
     finally:
         connection.close()
 
     reopened = open_store(path)
     await reopened.close()
+
+
+async def test_migration_moves_superseded_by_into_links(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    legacy_engine = create_engine(f"sqlite:///{path}")
+    with legacy_engine.connect() as connection:
+        config = Config()
+        config.set_main_option("script_location", str(MIGRATIONS_DIR))
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0001_initial")
+        connection.execute(text("DELETE FROM alembic_version"))
+        connection.execute(
+            text(
+                "INSERT INTO memories (id, tenant_id, user_id, app_id, namespace, "
+                "trigger_condition, lesson, tags, salience, horizon, status, "
+                "reinforcement_count, created_at, updated_at, last_reinforced_at, "
+                "expires_at, superseded_by, embedding) VALUES "
+                "('old-id', 't1', 'u1', NULL, 'default', 'trigger', 'lesson', '[]', "
+                "0.7, 'long_term', 'superseded', 0, '2026-01-01T00:00:00+00:00', "
+                "'2026-01-01T00:00:00+00:00', NULL, NULL, 'new-id', :embedding)"
+            ),
+            {"embedding": bytes(8)},
+        )
+        connection.commit()
+    legacy_engine.dispose()
+
+    store = open_store(path)
+    old = await store.get("old-id")
+    assert old is not None
+    assert old.abstraction_level == 0
+    assert old.links == [MemoryLink(type=MemoryLinkType.SUPERSEDED_BY, memory_id="new-id")]
+    await store.close()
 
 
 async def test_text_search_treats_input_as_data(tmp_path: Path) -> None:

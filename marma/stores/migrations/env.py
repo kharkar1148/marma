@@ -2,10 +2,10 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 from sqlalchemy.engine import Connection
 
-from marma.stores.sqlite import metadata
+from marma.stores.orm import Base
 
 config = context.config
-target_metadata = metadata
+target_metadata = Base.metadata
 
 
 def _run_migrations(connection: Connection) -> None:

@@ -11,7 +11,7 @@ from marma import (
     format_recall,
 )
 from marma.models import WisdomCandidate
-from marma.reconciliation import ExtractionResult
+from marma.reconciliation import ExtractionCandidate, ExtractionResult
 from tests.fakes import FakeEmbedder, FakeLLM
 
 SCOPE = Scope(tenant_id="acme", app_id="support-bot")
@@ -36,10 +36,12 @@ def fake_providers() -> tuple[FakeLLM, FakeEmbedder]:
     llm = FakeLLM(
         candidates=ExtractionResult(
             candidates=[
-                WisdomCandidate(
-                    trigger_condition=TRIGGER,
-                    lesson="run migrations before deploying",
-                    salience=0.8,
+                ExtractionCandidate(
+                    specific=WisdomCandidate(
+                        trigger_condition=TRIGGER,
+                        lesson="run migrations before deploying",
+                        salience=0.8,
+                    )
                 )
             ]
         )

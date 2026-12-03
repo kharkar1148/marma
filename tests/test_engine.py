@@ -9,12 +9,14 @@ from marma.models import (
     EventPayload,
     ExplicitMemory,
     Horizon,
+    MemoryLinkType,
     MemoryStatus,
     Scope,
     WisdomCandidate,
     WisdomRecord,
 )
 from marma.reconciliation import (
+    ExtractionCandidate,
     ExtractionResult,
     ReconciliationAction,
     ReconciliationDecision,
@@ -46,7 +48,7 @@ def candidate(
 
 
 def extraction(*items: WisdomCandidate) -> ExtractionResult:
-    return ExtractionResult(candidates=list(items))
+    return ExtractionResult(candidates=[ExtractionCandidate(specific=item) for item in items])
 
 
 def decision(action: ReconciliationAction, target_id: str | None = None) -> ReconciliationPlan:
@@ -128,6 +130,209 @@ async def test_add_when_store_is_empty() -> None:
     assert llm.calls == [ExtractionResult]
 
 
+async def test_remember_adds_supported_generic_without_an_extra_extraction_call() -> None:
+    specific = candidate(trigger="buying a BahnCard 25", lesson="cancel renewal after purchase")
+    generic = candidate(
+        trigger="buying an auto-renewing subscription",
+        lesson="turn off renewal after purchase when paid access continues",
+    )
+    llm = FakeLLM(
+        candidates=ExtractionResult(
+            candidates=[ExtractionCandidate(specific=specific, generic=generic)]
+        )
+    )
+    store = InMemoryStore()
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder(
+            {
+                specific.trigger_condition: [0.0, 1.0, 0.0],
+                generic.trigger_condition: [1.0, 0.0, 0.0],
+            }
+        ),
+        clock=lambda: NOW,
+    )
+
+    result = await engine.remember(SCOPE, LONG_TEXT)
+
+    assert len(result.added) == 2
+    assert llm.calls == [ExtractionResult]
+    records = [await store.get(record_id) for record_id in result.added]
+    specific_record = next(
+        record for record in records if record is not None and record.abstraction_level == 0
+    )
+    generic_record = next(
+        record for record in records if record is not None and record.abstraction_level == 1
+    )
+    assert generic_record is not None
+    assert any(
+        link.type == MemoryLinkType.SUPPORTED_BY and link.memory_id == specific_record.id
+        for link in generic_record.links
+    )
+
+
+async def test_specific_anchor_survives_generalized_extraction_and_recall() -> None:
+    source = "I bought a BahnCard 25 subscription that renews automatically."
+    specific = candidate(
+        trigger="After subscribing to an auto-renewing service",
+        lesson="Cancel the subscription immediately.",
+    )
+    generic = candidate(
+        trigger="Managing auto-renewing subscriptions",
+        lesson="Turn off renewal when you do not intend to continue.",
+    )
+    llm = FakeLLM(
+        candidates=ExtractionResult(
+            candidates=[
+                ExtractionCandidate(
+                    specific=specific,
+                    specific_anchors=["BahnCard 25"],
+                    generic=generic,
+                )
+            ]
+        )
+    )
+    anchored_trigger = "After subscribing to an auto-renewing service (BahnCard 25)"
+    anchored_lesson = "Cancel the subscription immediately. (for BahnCard 25)"
+    store = InMemoryStore()
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder(
+            {
+                anchored_trigger: [1.0, 0.0, 0.0],
+                generic.trigger_condition: [0.0, 1.0, 0.0],
+                "what should I do after buying BahnCard 25": [1.0, 0.0, 0.0],
+            }
+        ),
+        clock=lambda: NOW,
+    )
+
+    result = await engine.remember(SCOPE, source)
+    stored_records = [await store.get(record_id) for record_id in result.added]
+    specific_record = next(
+        record for record in stored_records if record is not None and record.abstraction_level == 0
+    )
+    specific_id = specific_record.id
+    assert specific_record is not None
+    assert specific_record.trigger_condition == anchored_trigger
+    assert specific_record.lesson == anchored_lesson
+
+    hits = await engine.recall(SCOPE, "what should I do after buying BahnCard 25")
+    assert specific_id in [hit.record.id for hit in hits]
+
+
+async def test_generic_reconciliation_only_matches_same_level_and_adds_support_on_noop() -> None:
+    store = InMemoryStore()
+    existing_generic = await seed(
+        store,
+        lesson="disable subscription auto-renewal",
+        embedding=[1.0, 0.0, 0.0],
+    )
+    existing_generic = existing_generic.model_copy(update={"abstraction_level": 1})
+    await store.update(existing_generic)
+    specific = candidate(trigger="setting up a new service", lesson="check renewal settings")
+    generic = candidate(
+        trigger="managing auto-renewing subscriptions",
+        lesson="disable renewal when doing so preserves paid access",
+    )
+    llm = FakeLLM(
+        candidates=ExtractionResult(
+            candidates=[ExtractionCandidate(specific=specific, generic=generic)]
+        ),
+        plan=ReconciliationPlan(
+            decisions=[
+                ReconciliationDecision(
+                    candidate_index=1,
+                    action=ReconciliationAction.NOOP,
+                    target_id=existing_generic.id,
+                )
+            ]
+        ),
+    )
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder(
+            {
+                specific.trigger_condition: [0.0, 1.0, 0.0],
+                generic.trigger_condition: [1.0, 0.0, 0.0],
+            }
+        ),
+        clock=lambda: NOW,
+    )
+
+    result = await engine.remember(SCOPE, LONG_TEXT)
+
+    assert len(result.added) == 1
+    assert result.unchanged == [existing_generic.id]
+    updated_generic = await store.get(existing_generic.id)
+    assert updated_generic is not None
+    assert updated_generic.reinforcement_count == 1
+    specific_record = await store.get(result.added[0])
+    assert specific_record is not None
+    assert any(
+        link.type == MemoryLinkType.SUPPORTED_BY and link.memory_id == specific_record.id
+        for link in updated_generic.links
+    )
+
+
+async def test_batch_reconciliation_links_generic_to_resolved_specific_target() -> None:
+    store = InMemoryStore()
+    specific_existing = await seed(store, embedding=[1.0, 0.0, 0.0])
+    generic_existing = await seed(store, embedding=[0.0, 1.0, 0.0])
+    generic_existing = generic_existing.model_copy(update={"abstraction_level": 1})
+    await store.update(generic_existing)
+    specific = candidate()
+    generic = candidate(
+        trigger="managing auto-renewing subscriptions",
+        lesson="disable renewal when paid access continues",
+    )
+    llm = FakeLLM(
+        candidates=ExtractionResult(
+            candidates=[ExtractionCandidate(specific=specific, generic=generic)]
+        ),
+        plan=ReconciliationPlan(
+            decisions=[
+                ReconciliationDecision(
+                    candidate_index=0,
+                    action=ReconciliationAction.UPDATE,
+                    target_id=specific_existing.id,
+                ),
+                ReconciliationDecision(
+                    candidate_index=1,
+                    action=ReconciliationAction.NOOP,
+                    target_id=generic_existing.id,
+                ),
+            ]
+        ),
+    )
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder(
+            {
+                specific.trigger_condition: [1.0, 0.0, 0.0],
+                generic.trigger_condition: [0.0, 1.0, 0.0],
+            }
+        ),
+        clock=lambda: NOW,
+    )
+
+    result = await engine.remember(SCOPE, LONG_TEXT)
+
+    assert result.updated == [specific_existing.id]
+    assert result.unchanged == [generic_existing.id]
+    assert llm.calls == [ExtractionResult, ReconciliationPlan]
+    resolved_generic = await store.get(generic_existing.id)
+    assert resolved_generic is not None
+    assert any(
+        link.type == MemoryLinkType.SUPPORTED_BY and link.memory_id == specific_existing.id
+        for link in resolved_generic.links
+    )
+
+
 async def test_update_refines_existing_record() -> None:
     store = InMemoryStore()
     existing = await seed(store)
@@ -160,7 +365,10 @@ async def test_supersede_retires_old_record_and_adds_new() -> None:
     retired = await store.get(old.id)
     assert retired is not None
     assert retired.status == MemoryStatus.SUPERSEDED
-    assert retired.superseded_by == result.added[0]
+    assert any(
+        link.type == MemoryLinkType.SUPERSEDED_BY and link.memory_id == result.added[0]
+        for link in retired.links
+    )
     active = await store.list_active(SCOPE)
     assert [record.id for record in active] == result.added
 
@@ -364,6 +572,47 @@ async def test_store_memory_uses_llm_to_enrich_trigger_and_tags() -> None:
     assert stored.scope == SCOPE
 
 
+async def test_store_memory_generalize_opt_in_stores_linked_generic_in_same_llm_call() -> None:
+    specific_trigger = "managing a BahnCard 25"
+    generic_trigger = "managing auto-renewing subscriptions"
+    llm = FakeLLM(
+        explicit=ExplicitMemory(
+            trigger_condition=specific_trigger,
+            lesson="turn off renewal after purchase",
+            generic=WisdomCandidate(
+                trigger_condition=generic_trigger,
+                lesson="turn off renewal when paid access continues",
+                salience=0.8,
+            ),
+        )
+    )
+    store = InMemoryStore()
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder(
+            {
+                specific_trigger: [0.0, 1.0, 0.0],
+                generic_trigger: [1.0, 0.0, 0.0],
+            }
+        ),
+        clock=lambda: NOW,
+    )
+
+    record = await engine.store_memory(SCOPE, "Cancel BahnCard renewal", generalize=True)
+
+    assert llm.calls == [ExplicitMemory]
+    assert record.abstraction_level == 0
+    generic_records = [
+        item for item in await store.list_active(SCOPE) if item.abstraction_level == 1
+    ]
+    assert len(generic_records) == 1
+    assert any(
+        link.type == MemoryLinkType.SUPPORTED_BY and link.memory_id == record.id
+        for link in generic_records[0].links
+    )
+
+
 async def test_store_memory_keeps_short_text_when_llm_fails() -> None:
     store = InMemoryStore()
     embedder = FakeEmbedder({"ok": [1.0, 0.0, 0.0]})
@@ -446,9 +695,7 @@ async def test_store_memory_restricts_tags_to_allowlist() -> None:
         clock=lambda: NOW,
     )
 
-    record = await engine.store_memory(
-        SCOPE, text, allowed_tags=["budget", "travel", "home"]
-    )
+    record = await engine.store_memory(SCOPE, text, allowed_tags=["budget", "travel", "home"])
 
     assert record.tags == ["budget", "travel"]
 
@@ -456,9 +703,7 @@ async def test_store_memory_restricts_tags_to_allowlist() -> None:
 async def test_store_memory_uses_allowlist_canonical_spelling() -> None:
     text = "Keep dining out under 150"
     llm = FakeLLM(
-        explicit=ExplicitMemory(
-            trigger_condition="budgeting", lesson=text, tags=["TRAVEL"]
-        )
+        explicit=ExplicitMemory(trigger_condition="budgeting", lesson=text, tags=["TRAVEL"])
     )
     engine = MarmaEngine(
         store=InMemoryStore(),
@@ -486,9 +731,7 @@ async def test_allowlist_does_not_count_existing_unknown_tags() -> None:
     await store.add(existing, [1.0, 0.0, 0.0])
     text = "Keep dining out under 150"
     llm = FakeLLM(
-        explicit=ExplicitMemory(
-            trigger_condition="budgeting", lesson=text, tags=["home"]
-        )
+        explicit=ExplicitMemory(trigger_condition="budgeting", lesson=text, tags=["home"])
     )
     engine = MarmaEngine(
         store=store,

@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from marma import EventPayload, event_to_text
 from marma.engine import MarmaEngine
 from marma.models import Scope, WisdomCandidate
-from marma.reconciliation import ExtractionResult
+from marma.reconciliation import ExtractionCandidate, ExtractionResult
 from marma.salience import SalienceGate
 from marma.stores.memory import InMemoryStore
 from tests.fakes import FakeEmbedder, FakeLLM
@@ -61,10 +61,12 @@ async def test_calendar_event_creates_memories_and_is_recallable() -> None:
     llm = FakeLLM(
         candidates=ExtractionResult(
             candidates=[
-                WisdomCandidate(
-                    trigger_condition="traveling to Lisbon",
-                    lesson="book the tram 28 early",
-                    salience=0.8,
+                ExtractionCandidate(
+                    specific=WisdomCandidate(
+                        trigger_condition="traveling to Lisbon",
+                        lesson="book the tram 28 early",
+                        salience=0.8,
+                    )
                 )
             ]
         )
