@@ -3,79 +3,28 @@ import re
 from collections.abc import Collection, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 import numpy as np
-from sqlalchemy import (
-    Column,
-    Float,
-    Index,
-    Integer,
-    LargeBinary,
-    MetaData,
-    String,
-    Table,
-    Text,
-    and_,
-    bindparam,
-    delete,
-    insert,
-    select,
-    update,
-)
+from sqlalchemy import bindparam, delete, select, text
 from sqlalchemy import create_engine as create_sync_engine
-from sqlalchemy import text as sql_text
-from sqlalchemy.engine import Row
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from marma.errors import ConfigurationError, MarmaError
-from marma.models import Horizon, MemoryStatus, Scope, WisdomRecord
+from marma.models import (
+    Horizon,
+    MemoryLink,
+    MemoryStatus,
+    Scope,
+    WisdomRecord,
+)
 from marma.stores.migrations.runner import upgrade_schema
+from marma.stores.orm import MemoryRow, MetaRow
 from marma.vectors import cosine_similarities
 
 _TOKEN_PATTERN = re.compile(r"\w+")
 
-metadata = MetaData()
-
-meta = Table(
-    "meta",
-    metadata,
-    Column("key", String, primary_key=True),
-    Column("value", String, nullable=False),
-)
-
-memories = Table(
-    "memories",
-    metadata,
-    Column("id", String, primary_key=True),
-    Column("tenant_id", String, nullable=False),
-    Column("user_id", String),
-    Column("app_id", String),
-    Column("namespace", String, nullable=False),
-    Column("trigger_condition", String, nullable=False),
-    Column("lesson", String, nullable=False),
-    Column("tags", Text, nullable=False, server_default="[]"),
-    Column("salience", Float, nullable=False),
-    Column("horizon", String, nullable=False),
-    Column("status", String, nullable=False),
-    Column("reinforcement_count", Integer, nullable=False),
-    Column("created_at", String, nullable=False),
-    Column("updated_at", String, nullable=False),
-    Column("last_reinforced_at", String),
-    Column("expires_at", String),
-    Column("superseded_by", String),
-    Column("embedding", LargeBinary, nullable=False),
-)
-
-Index(
-    "idx_memories_scope",
-    memories.c.tenant_id,
-    memories.c.namespace,
-    memories.c.app_id,
-    memories.c.user_id,
-    memories.c.status,
-)
 
 def _fmt(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
@@ -85,16 +34,14 @@ def _parse(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value is not None else None
 
 
-def _same_or_null(column: ColumnElement[str], value: str | None) -> ColumnElement[bool]:
-    return column.is_(None) if value is None else column == value
-
-
-def _scope_condition(scope: Scope) -> ColumnElement[bool]:
-    return and_(
-        memories.c.tenant_id == scope.tenant_id,
-        memories.c.namespace == scope.namespace,
-        _same_or_null(memories.c.app_id, scope.app_id),
-        _same_or_null(memories.c.user_id, scope.user_id),
+def _scope_filters(scope: Scope) -> tuple[Any, ...]:
+    return (
+        MemoryRow.tenant_id == scope.tenant_id,
+        MemoryRow.namespace == scope.namespace,
+        MemoryRow.app_id.is_(None) if scope.app_id is None else MemoryRow.app_id == scope.app_id,
+        MemoryRow.user_id.is_(None)
+        if scope.user_id is None
+        else MemoryRow.user_id == scope.user_id,
     )
 
 
@@ -115,32 +62,33 @@ def _record_values(record: WisdomRecord) -> dict[str, Any]:
         "updated_at": _fmt(record.updated_at),
         "last_reinforced_at": _fmt(record.last_reinforced_at),
         "expires_at": _fmt(record.expires_at),
-        "superseded_by": record.superseded_by,
+        "abstraction_level": record.abstraction_level,
+        "links": json.dumps([link.model_dump(mode="json") for link in record.links]),
     }
 
 
-def _row_to_record(row: Row[Any]) -> WisdomRecord:
-    values = row._mapping
+def _row_to_record(row: MemoryRow) -> WisdomRecord:
     return WisdomRecord(
-        id=values["id"],
+        id=row.id,
         scope=Scope(
-            tenant_id=values["tenant_id"],
-            user_id=values["user_id"],
-            app_id=values["app_id"],
-            namespace=values["namespace"],
+            tenant_id=row.tenant_id,
+            user_id=row.user_id,
+            app_id=row.app_id,
+            namespace=row.namespace,
         ),
-        trigger_condition=values["trigger_condition"],
-        lesson=values["lesson"],
-        tags=json.loads(values["tags"]) if values["tags"] else [],
-        salience=values["salience"],
-        horizon=Horizon(values["horizon"]),
-        status=MemoryStatus(values["status"]),
-        reinforcement_count=values["reinforcement_count"],
-        created_at=datetime.fromisoformat(values["created_at"]),
-        updated_at=datetime.fromisoformat(values["updated_at"]),
-        last_reinforced_at=_parse(values["last_reinforced_at"]),
-        expires_at=_parse(values["expires_at"]),
-        superseded_by=values["superseded_by"],
+        trigger_condition=row.trigger_condition,
+        lesson=row.lesson,
+        tags=json.loads(row.tags) if row.tags else [],
+        salience=row.salience,
+        horizon=Horizon(row.horizon),
+        status=MemoryStatus(row.status),
+        reinforcement_count=row.reinforcement_count,
+        created_at=datetime.fromisoformat(row.created_at),
+        updated_at=datetime.fromisoformat(row.updated_at),
+        last_reinforced_at=_parse(row.last_reinforced_at),
+        expires_at=_parse(row.expires_at),
+        abstraction_level=cast(Literal[0, 1], row.abstraction_level),
+        links=[MemoryLink.model_validate(link) for link in json.loads(row.links or "[]")],
     )
 
 
@@ -163,25 +111,26 @@ class SQLiteStore:
         finally:
             sync_engine.dispose()
         self._engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+        self._sessions = async_sessionmaker(self._engine, expire_on_commit=False)
 
     @staticmethod
     def _prepare(engine: Any, embedding_model: str, dimensions: int) -> None:
         expected = {"embedding_model": embedding_model, "dimensions": str(dimensions)}
-        with engine.connect() as conn:
-            conn.exec_driver_sql("PRAGMA journal_mode=WAL")
-            upgrade_schema(conn)
+        with engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+            upgrade_schema(connection)
+            connection.commit()
+
+        with Session(engine) as session, session.begin():
             for key, value in expected.items():
-                stored = conn.execute(
-                    select(meta.c.value).where(meta.c.key == key)
-                ).scalar_one_or_none()
-                if stored is None:
-                    conn.execute(insert(meta).values(key=key, value=value))
-                elif stored != value:
+                row = session.get(MetaRow, key)
+                if row is None:
+                    session.add(MetaRow(key=key, value=value))
+                elif row.value != value:
                     raise ConfigurationError(
-                        f"Database was built with {key}={stored!r}, but {value!r} is "
+                        f"Database was built with {key}={row.value!r}, but {value!r} is "
                         "configured. Use a new database path or restore the original setting."
                     )
-            conn.commit()
 
     async def close(self) -> None:
         await self._engine.dispose()
@@ -194,36 +143,39 @@ class SQLiteStore:
         return np.asarray(embedding, dtype=np.float32).tobytes()
 
     async def add(self, record: WisdomRecord, embedding: Sequence[float]) -> None:
-        blob = self._blob(embedding)
-        async with self._engine.begin() as conn:
-            await conn.execute(
-                insert(memories).values(id=record.id, embedding=blob, **_record_values(record))
-            )
-            await conn.execute(
-                sql_text("INSERT INTO memories_fts (id, text) VALUES (:id, :text)"),
+        row = MemoryRow(
+            id=record.id,
+            embedding=self._blob(embedding),
+            **_record_values(record),
+        )
+        async with self._sessions.begin() as session:
+            session.add(row)
+            await session.flush()
+            await session.execute(
+                text("INSERT INTO memories_fts (id, text) VALUES (:id, :text)"),
                 {"id": record.id, "text": _fts_text(record)},
             )
 
     async def get(self, record_id: str) -> WisdomRecord | None:
-        async with self._engine.connect() as conn:
-            row = (await conn.execute(select(memories).where(memories.c.id == record_id))).first()
-        return _row_to_record(row) if row is not None else None
+        async with self._sessions() as session:
+            row = await session.get(MemoryRow, record_id)
+            return _row_to_record(row) if row is not None else None
 
     async def update(self, record: WisdomRecord, embedding: Sequence[float] | None = None) -> None:
-        values: dict[str, Any] = _record_values(record)
-        if embedding is not None:
-            values["embedding"] = self._blob(embedding)
-        async with self._engine.begin() as conn:
-            result = await conn.execute(
-                update(memories).where(memories.c.id == record.id).values(**values)
-            )
-            if result.rowcount == 0:
+        async with self._sessions.begin() as session:
+            row = await session.get(MemoryRow, record.id)
+            if row is None:
                 raise KeyError(record.id)
-            await conn.execute(
-                sql_text("DELETE FROM memories_fts WHERE id = :id"), {"id": record.id}
+            for key, value in _record_values(record).items():
+                setattr(row, key, value)
+            if embedding is not None:
+                row.embedding = self._blob(embedding)
+            await session.flush()
+            await session.execute(
+                text("DELETE FROM memories_fts WHERE id = :id"), {"id": record.id}
             )
-            await conn.execute(
-                sql_text("INSERT INTO memories_fts (id, text) VALUES (:id, :text)"),
+            await session.execute(
+                text("INSERT INTO memories_fts (id, text) VALUES (:id, :text)"),
                 {"id": record.id, "text": _fts_text(record)},
             )
 
@@ -231,10 +183,19 @@ class SQLiteStore:
         if not record_ids:
             return
         ids = list(record_ids)
-        async with self._engine.begin() as conn:
-            await conn.execute(delete(memories).where(memories.c.id.in_(ids)))
-            await conn.execute(
-                sql_text("DELETE FROM memories_fts WHERE id IN :ids").bindparams(
+        deleted_ids = set(ids)
+        async with self._sessions.begin() as session:
+            rows = (await session.scalars(select(MemoryRow))).all()
+            for row in rows:
+                if row.id in deleted_ids:
+                    continue
+                links = json.loads(row.links or "[]")
+                filtered = [link for link in links if link.get("memory_id") not in deleted_ids]
+                if filtered != links:
+                    row.links = json.dumps(filtered)
+            await session.execute(delete(MemoryRow).where(MemoryRow.id.in_(ids)))
+            await session.execute(
+                text("DELETE FROM memories_fts WHERE id IN :ids").bindparams(
                     bindparam("ids", expanding=True)
                 ),
                 {"ids": ids},
@@ -245,17 +206,17 @@ class SQLiteStore:
     ) -> list[tuple[WisdomRecord, list[float]]]:
         if not statuses:
             return []
-        conditions: list[ColumnElement[bool]] = [
-            memories.c.status.in_([status.value for status in statuses])
-        ]
+        statement = select(MemoryRow).where(
+            MemoryRow.status.in_([status.value for status in statuses])
+        )
         if scope is not None:
-            conditions.append(_scope_condition(scope))
-        async with self._engine.connect() as conn:
-            rows = (await conn.execute(select(memories).where(and_(*conditions)))).all()
+            statement = statement.where(*_scope_filters(scope))
+        async with self._sessions() as session:
+            rows = (await session.scalars(statement)).all()
         return [
             (
                 _row_to_record(row),
-                np.frombuffer(row._mapping["embedding"], dtype=np.float32).tolist(),
+                np.frombuffer(row.embedding, dtype=np.float32).tolist(),
             )
             for row in rows
         ]
@@ -264,9 +225,20 @@ class SQLiteStore:
         return [record for record, _ in await self.scan(scope, [MemoryStatus.ACTIVE])]
 
     async def vector_search(
-        self, scope: Scope, embedding: Sequence[float], limit: int
+        self,
+        scope: Scope,
+        embedding: Sequence[float],
+        limit: int,
+        *,
+        abstraction_level: int | None = None,
     ) -> list[tuple[WisdomRecord, float]]:
         candidates = await self.scan(scope, [MemoryStatus.ACTIVE])
+        if abstraction_level is not None:
+            candidates = [
+                (record, vector)
+                for record, vector in candidates
+                if record.abstraction_level == abstraction_level
+            ]
         if not candidates:
             return []
         matrix = np.asarray([vector for _, vector in candidates], dtype=np.float32)
@@ -275,19 +247,23 @@ class SQLiteStore:
         return [(candidates[int(i)][0], float(similarities[i])) for i in order]
 
     async def text_search(
-        self, scope: Scope, query: str, limit: int
+        self,
+        scope: Scope,
+        query: str,
+        limit: int,
+        *,
+        abstraction_level: int | None = None,
     ) -> list[tuple[WisdomRecord, float]]:
         tokens = sorted(set(_TOKEN_PATTERN.findall(query.lower())))
         if not tokens:
             return []
-        # FTS5 MATCH and bm25() have no SQLAlchemy equivalent, so this one query stays raw.
-        # Every value is a bound parameter; the match string is built from \w+ tokens only.
-        statement = sql_text(
-            "SELECT m.*, bm25(memories_fts) AS rank "
+        statement = text(
+            "SELECT m.id, bm25(memories_fts) AS rank "
             "FROM memories_fts JOIN memories m ON m.id = memories_fts.id "
             "WHERE memories_fts MATCH :match AND m.tenant_id = :tenant_id "
             "AND m.namespace = :namespace AND m.app_id IS :app_id "
             "AND m.user_id IS :user_id AND m.status = :status "
+            "AND (:abstraction_level IS NULL OR m.abstraction_level = :abstraction_level) "
             "ORDER BY rank LIMIT :limit"
         )
         params = {
@@ -297,8 +273,18 @@ class SQLiteStore:
             "app_id": scope.app_id,
             "user_id": scope.user_id,
             "status": MemoryStatus.ACTIVE.value,
+            "abstraction_level": abstraction_level,
             "limit": limit,
         }
-        async with self._engine.connect() as conn:
-            rows = (await conn.execute(statement, params)).all()
-        return [(_row_to_record(row), float(-row._mapping["rank"])) for row in rows]
+        async with self._sessions() as session:
+            ranked_ids = (await session.execute(statement, params)).all()
+            if not ranked_ids:
+                return []
+            ids = [row.id for row in ranked_ids]
+            rows = (await session.scalars(select(MemoryRow).where(MemoryRow.id.in_(ids)))).all()
+        by_id = {row.id: row for row in rows}
+        return [
+            (_row_to_record(by_id[row.id]), float(-row.rank))
+            for row in ranked_ids
+            if row.id in by_id
+        ]

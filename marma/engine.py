@@ -11,6 +11,8 @@ from marma.models import (
     EventPayload,
     ExplicitMemory,
     Horizon,
+    MemoryLink,
+    MemoryLinkType,
     MemoryStatus,
     RecallHit,
     Scope,
@@ -38,10 +40,20 @@ MAX_MEMORY_CHARS = 500
 MAX_TAGS_PER_MEMORY = 4
 
 EXPLICIT_MEMORY_PROMPT = """The user explicitly asked to remember the text you receive.
-Store it as one memory.
+Return one faithful, concrete specific memory. Preserve named products, services,
+organizations, projects, and model numbers from the source in its trigger and lesson.
+Also return `specific_anchors`: exact identifying phrases copied from the source that
+must remain searchable on this specific memory (up to 3 concise phrases). Never replace a
+named entity with a broad category in the specific memory.
 - trigger_condition: the situation in which this memory is useful, in under 12 words.
 - lesson: the memory itself, concise and faithful to the text. Do not add facts.
 - tags: up to 3 tags copied exactly from the allowed list. Never invent a tag.
+If the caller asks for generalization, you MUST provide `generic` when the source states
+a repeatable action or cause-and-effect rule, even if it gives only one named example.
+Generalize to the narrowest safe broader category. Remove one-off entity/project names but
+preserve conditions that make the rule valid. Return null only for isolated facts or unsafe
+generalizations. Example: a BahnCard 25 auto-renewal instruction supports a generic rule
+about auto-renewing subscriptions the user does not intend to continue.
 
 Allowed tags: {allowed}"""
 
@@ -76,9 +88,7 @@ def _allowlist(tags: Sequence[str]) -> dict[str, str]:
     return {tag.casefold(): tag for tag in _clean_tags(tags)}
 
 
-def _choose_tags(
-    candidates: Sequence[str], allowed: Mapping[str, str]
-) -> list[str]:
+def _choose_tags(candidates: Sequence[str], allowed: Mapping[str, str]) -> list[str]:
     """Keep up to MAX_TAGS_PER_MEMORY tags that are in the allowlist, canonicalised."""
     chosen: list[str] = []
     seen: set[str] = set()
@@ -155,6 +165,7 @@ class MarmaEngine:
         *,
         tags: Sequence[str] = (),
         allowed_tags: Sequence[str] | None = None,
+        generalize: bool = False,
     ) -> WisdomRecord:
         """Store a memory the user explicitly asked for. It is never dropped.
 
@@ -168,7 +179,7 @@ class MarmaEngine:
         allowed = _allowlist(allowed_tags if allowed_tags is not None else ALLOWED_TAGS)
         trigger = lesson = text
         suggested: list[str] = []
-        enriched = await self._enrich_explicit(text, allowed)
+        enriched = await self._enrich_explicit(text, allowed, generalize=generalize)
         if enriched is not None:
             trigger = enriched.trigger_condition.strip() or text
             lesson = enriched.lesson.strip() or text
@@ -180,19 +191,34 @@ class MarmaEngine:
             salience=1.0,
             tags=_choose_tags([*tags, *suggested], allowed),
         )
+        candidate = _preserve_specific_anchors(
+            candidate,
+            enriched.specific_anchors if enriched is not None else (),
+            text,
+        )
         record = _new_record(scope, candidate, self._clock())
-        embedding = (await self._embedder.embed([trigger]))[0]
+        embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
         await self._store.add(record, embedding)
+        if generalize and enriched is not None and enriched.generic is not None:
+            generic = enriched.generic.model_copy(
+                update={
+                    "tags": _choose_tags(enriched.generic.tags, allowed),
+                    "salience": max(enriched.generic.salience, candidate.salience),
+                }
+            )
+            await self._reconcile_generic(scope, generic, record.id)
         return record
 
     async def _enrich_explicit(
         self,
         text: str,
         allowed: Mapping[str, str],
+        *,
+        generalize: bool,
     ) -> ExplicitMemory | None:
-        prompt = EXPLICIT_MEMORY_PROMPT.format(
-            allowed=", ".join(sorted(allowed.values()))
-        )
+        prompt = EXPLICIT_MEMORY_PROMPT.format(allowed=", ".join(sorted(allowed.values())))
+        if not generalize:
+            prompt += "\nThe caller did not request generalization; return generic as null."
         try:
             return await self._llm.extract(
                 messages=[
@@ -262,7 +288,13 @@ class MarmaEngine:
         lexical_ids = _live_ids(lexical_hits, records, now)
 
         rrf_scores = reciprocal_rank_fusion([vector_ids, lexical_ids])
-        ranked = score_records(records, rrf_scores, now=now, config=self._ranking)[:limit]
+        ranked = score_records(records, rrf_scores, now=now, config=self._ranking)
+        ranked = [
+            (record_id, score * (0.93 if records[record_id].abstraction_level == 1 else 1.0))
+            for record_id, score in ranked
+        ]
+        ranked.sort(key=lambda pair: pair[1], reverse=True)
+        ranked = ranked[:limit]
 
         hits: list[RecallHit] = []
         for record_id, score in ranked:
@@ -276,20 +308,41 @@ class MarmaEngine:
 
     async def _ingest_text(self, scope: Scope, text: str) -> IngestResult:
         extracted = await extract_candidates(self._llm, text)
-        candidates = [c for c in extracted if self._salience.allows_candidate(c)]
-        if not candidates:
+        to_embed: list[tuple[WisdomCandidate, Literal[0, 1], int | None]] = []
+        generic_parent: dict[int, int] = {}
+        for pair in extracted:
+            specific = _preserve_specific_anchors(pair.specific, pair.specific_anchors, text)
+            if not self._salience.allows_candidate(specific):
+                continue
+            specific_index = len(to_embed)
+            to_embed.append((specific, 0, None))
+            if pair.generic is not None:
+                generic = pair.generic.model_copy(
+                    update={"salience": max(pair.generic.salience, specific.salience)}
+                )
+                generic_index = len(to_embed)
+                to_embed.append((generic, 1, specific_index))
+                generic_parent[generic_index] = specific_index
+
+        if not to_embed:
             return IngestResult(skipped_reason="no_candidates")
 
-        embeddings = await self._embedder.embed([c.trigger_condition for c in candidates])
-        pending = [
-            PendingCandidate(
-                index=index,
-                candidate=candidate,
-                embedding=list(embedding),
-                neighbors=await self._find_neighbors(scope, embedding),
+        embeddings = await self._embedder.embed(
+            [candidate.trigger_condition for candidate, _, _ in to_embed]
+        )
+        pending: list[PendingCandidate] = []
+        for index, ((candidate, level, _), embedding) in enumerate(
+            zip(to_embed, embeddings, strict=True)
+        ):
+            pending.append(
+                PendingCandidate(
+                    index=index,
+                    candidate=candidate,
+                    abstraction_level=level,
+                    embedding=list(embedding),
+                    neighbors=await self._find_neighbors(scope, embedding, level),
+                )
             )
-            for index, (candidate, embedding) in enumerate(zip(candidates, embeddings, strict=True))
-        ]
 
         to_reconcile = [item for item in pending if item.neighbors]
         decisions: dict[int, ReconciliationDecision] = {}
@@ -298,17 +351,32 @@ class MarmaEngine:
 
         result = IngestResult()
         now = self._clock()
+        resolved_ids: dict[int, str] = {}
         for item in pending:
+            if item.abstraction_level != 0:
+                continue
             decision = validate_decision(decisions.get(item.index), item)
-            await self._apply(scope, item, decision, now, result)
+            record_id = await self._apply(scope, item, decision, now, result)
+            if record_id is not None:
+                resolved_ids[item.index] = record_id
+        for item in pending:
+            if item.abstraction_level != 1:
+                continue
+            specific_id = resolved_ids.get(generic_parent[item.index])
+            if specific_id is None:
+                continue
+            decision = validate_decision(decisions.get(item.index), item)
+            await self._apply(scope, item, decision, now, result, supported_by=specific_id)
         return result
 
     async def _find_neighbors(
-        self, scope: Scope, embedding: list[float]
+        self, scope: Scope, embedding: Sequence[float], abstraction_level: int
     ) -> list[tuple[WisdomRecord, float]]:
         config = self._reconciliation
         now = self._clock()
-        hits = await self._store.vector_search(scope, embedding, config.top_k)
+        hits = await self._store.vector_search(
+            scope, embedding, config.top_k, abstraction_level=abstraction_level
+        )
         return [
             (record, similarity)
             for record, similarity in hits
@@ -322,16 +390,24 @@ class MarmaEngine:
         decision: ReconciliationDecision,
         now: datetime,
         result: IngestResult,
-    ) -> None:
+        *,
+        supported_by: str | None = None,
+    ) -> str | None:
         if decision.action == ReconciliationAction.ADD:
-            record = _new_record(scope, item.candidate, now)
+            record = _new_record(
+                scope,
+                item.candidate,
+                now,
+                abstraction_level=item.abstraction_level,
+                supported_by=supported_by,
+            )
             await self._store.add(record, item.embedding)
             result.added.append(record.id)
-            return
+            return record.id
 
         target = await self._store.get(decision.target_id or "")
         if target is None:
-            return
+            return None
 
         if decision.action == ReconciliationAction.UPDATE:
             updated = _reinforce(target, now).model_copy(
@@ -339,26 +415,70 @@ class MarmaEngine:
                     "trigger_condition": item.candidate.trigger_condition,
                     "lesson": item.candidate.lesson,
                     "salience": max(target.salience, item.candidate.salience),
+                    "links": _add_support_link(target.links, supported_by),
                 }
             )
             await self._store.update(updated, item.embedding)
             result.updated.append(target.id)
+            return target.id
         elif decision.action == ReconciliationAction.SUPERSEDE:
-            record = _new_record(scope, item.candidate, now)
+            record = _new_record(
+                scope,
+                item.candidate,
+                now,
+                abstraction_level=item.abstraction_level,
+                supported_by=supported_by,
+            )
             await self._store.add(record, item.embedding)
             superseded = target.model_copy(
                 update={
                     "status": MemoryStatus.SUPERSEDED,
-                    "superseded_by": record.id,
+                    "links": _add_link(
+                        target.links,
+                        MemoryLink(type=MemoryLinkType.SUPERSEDED_BY, memory_id=record.id),
+                    ),
                     "updated_at": now,
                 }
             )
             await self._store.update(superseded)
             result.added.append(record.id)
             result.superseded.append(target.id)
+            return record.id
         elif decision.action == ReconciliationAction.NOOP:
-            await self._store.update(_reinforce(target, now))
+            unchanged = _reinforce(target, now).model_copy(
+                update={"links": _add_support_link(target.links, supported_by)}
+            )
+            await self._store.update(unchanged)
             result.unchanged.append(target.id)
+            return target.id
+        return None
+
+    async def _reconcile_generic(
+        self,
+        scope: Scope,
+        candidate: WisdomCandidate,
+        specific_id: str,
+    ) -> str | None:
+        if not self._salience.allows_candidate(candidate):
+            return None
+        embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
+        pending = PendingCandidate(
+            index=0,
+            candidate=candidate,
+            abstraction_level=1,
+            embedding=list(embedding),
+            neighbors=await self._find_neighbors(scope, embedding, 1),
+        )
+        decisions = await decide_actions(self._llm, [pending]) if pending.neighbors else {}
+        result = IngestResult()
+        return await self._apply(
+            scope,
+            pending,
+            validate_decision(decisions.get(0), pending),
+            self._clock(),
+            result,
+            supported_by=specific_id,
+        )
 
 
 def _is_expired(record: WisdomRecord, now: datetime) -> bool:
@@ -379,7 +499,14 @@ def _live_ids(
     return ids
 
 
-def _new_record(scope: Scope, candidate: WisdomCandidate, now: datetime) -> WisdomRecord:
+def _new_record(
+    scope: Scope,
+    candidate: WisdomCandidate,
+    now: datetime,
+    *,
+    abstraction_level: Literal[0, 1] = 0,
+    supported_by: str | None = None,
+) -> WisdomRecord:
     if candidate.ttl_seconds is not None:
         horizon = Horizon.SHORT_TERM
         expires_at = now + timedelta(seconds=candidate.ttl_seconds)
@@ -396,7 +523,51 @@ def _new_record(scope: Scope, candidate: WisdomCandidate, now: datetime) -> Wisd
         created_at=now,
         updated_at=now,
         expires_at=expires_at,
+        abstraction_level=abstraction_level,
+        links=_add_support_link([], supported_by),
     )
+
+
+def _add_link(links: Sequence[MemoryLink], link: MemoryLink) -> list[MemoryLink]:
+    if any(
+        existing.type == link.type and existing.memory_id == link.memory_id for existing in links
+    ):
+        return list(links)
+    return [*links, link]
+
+
+def _add_support_link(links: Sequence[MemoryLink], memory_id: str | None) -> list[MemoryLink]:
+    if memory_id is None:
+        return list(links)
+    return _add_link(
+        links,
+        MemoryLink(type=MemoryLinkType.SUPPORTED_BY, memory_id=memory_id),
+    )
+
+
+def _preserve_specific_anchors(
+    candidate: WisdomCandidate,
+    anchors: Sequence[str],
+    source: str,
+) -> WisdomCandidate:
+    """Keep exact, source-grounded identifiers searchable on specific memories."""
+    source_folded = source.casefold()
+    trigger = candidate.trigger_condition
+    lesson = candidate.lesson
+    seen: set[str] = set()
+    for raw_anchor in anchors[:3]:
+        anchor = raw_anchor.strip()
+        key = anchor.casefold()
+        if not anchor or key in seen or key not in source_folded:
+            continue
+        seen.add(key)
+        if key not in trigger.casefold():
+            trigger = f"{trigger} ({anchor})"
+        if key not in lesson.casefold():
+            lesson = f"{lesson} (for {anchor})"
+    if trigger == candidate.trigger_condition and lesson == candidate.lesson:
+        return candidate
+    return candidate.model_copy(update={"trigger_condition": trigger, "lesson": lesson})
 
 
 def _reinforce(record: WisdomRecord, now: datetime) -> WisdomRecord:

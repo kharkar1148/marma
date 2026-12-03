@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from marma.models import MemoryStatus, Scope, WisdomRecord
+from marma.models import MemoryLink, MemoryLinkType, MemoryStatus, Scope, WisdomRecord
 from marma.protocols import MemoryStore
 
 SCOPE = Scope(tenant_id="t1", app_id="app-a")
@@ -63,6 +63,20 @@ async def test_vector_search_ranks_by_cosine(store: MemoryStore) -> None:
     hits = await store.vector_search(SCOPE, [1.0, 0.0], limit=2)
     assert [record.id for record, _ in hits] == [close.id, far.id]
     assert hits[0][1] > hits[1][1]
+
+
+async def test_search_can_filter_abstraction_level(store: MemoryStore) -> None:
+    specific = make_record("managing subscriptions")
+    generic = make_record("managing subscriptions")
+    generic = generic.model_copy(update={"abstraction_level": 1})
+    await store.add(specific, [1.0, 0.0])
+    await store.add(generic, [1.0, 0.0])
+
+    vector_hits = await store.vector_search(SCOPE, [1.0, 0.0], limit=5, abstraction_level=1)
+    text_hits = await store.text_search(SCOPE, "subscriptions", limit=5, abstraction_level=0)
+
+    assert [record.id for record, _ in vector_hits] == [generic.id]
+    assert [record.id for record, _ in text_hits] == [specific.id]
 
 
 async def test_text_search_matches_tokens(store: MemoryStore) -> None:
@@ -130,3 +144,22 @@ async def test_delete_removes_record_from_all_queries(store: MemoryStore) -> Non
     assert await store.get(record.id) is None
     assert await store.vector_search(SCOPE, [1.0, 0.0], limit=5) == []
     assert await store.text_search(SCOPE, "schema", limit=5) == []
+
+
+async def test_delete_removes_inbound_memory_links(store: MemoryStore) -> None:
+    specific = make_record("BahnCard renewal")
+    generic = make_record("subscription renewal")
+    generic = generic.model_copy(
+        update={
+            "abstraction_level": 1,
+            "links": [MemoryLink(type=MemoryLinkType.SUPPORTED_BY, memory_id=specific.id)],
+        }
+    )
+    await store.add(specific, [1.0, 0.0])
+    await store.add(generic, [0.0, 1.0])
+
+    await store.delete([specific.id])
+
+    remaining = await store.get(generic.id)
+    assert remaining is not None
+    assert remaining.links == []

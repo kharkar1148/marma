@@ -39,7 +39,8 @@ flowchart TD
     Maint["maintenance.py<br/>consolidate, prune"]
     Format["formatting.py<br/>format_recall"]
     Protocols["protocols.py<br/>MemoryStore, LLMProvider, EmbeddingProvider"]
-    Models["models.py<br/>Scope, WisdomRecord, RecallHit, ..."]
+Models["models.py<br/>Scope, WisdomRecord, RecallHit, ..."]
+ORM["stores/orm.py<br/>SQLAlchemy ORM mappings"]
     Vectors["vectors.py<br/>cosine_similarities"]
     Settings["settings.py<br/>MarmaSettings (MARMA_*)"]
     Providers["providers/<br/>OpenAI adapters"]
@@ -69,6 +70,7 @@ flowchart TD
     Providers --> Settings
     Stores --> Protocols
     Stores --> Models
+    Stores --> ORM
     Stores --> Vectors
 ```
 
@@ -87,22 +89,24 @@ flowchart TD
     ShortText -- no --> Extract
     ToText --> Extract
 
-    Extract["LLM extraction<br/>extract_candidates()"] --> Gate{"Any candidate with<br/>salience ≥ 0.3?"}
+    Extract["One LLM extraction call<br/>specific candidates + optional generic rules"] --> Gate{"Candidate salience<br/>≥ 0.3?"}
     Gate -- no --> Skip2(["skipped: no_candidates"])
-    Gate -- yes --> Embed["Embed each candidate's<br/>trigger_condition (one batch)"]
+    Gate -- yes --> Embed["Embed each candidate trigger<br/>(specific and generic, one batch)"]
 
-    Embed --> Neighbors["For each candidate: top-k vector search<br/>keep similarity ≥ 0.4, drop expired"]
+    Embed --> Neighbors["For each candidate: exact-scope top-k<br/>same abstraction level, similarity ≥ 0.4"]
     Neighbors --> HasNeighbors{"Any candidate<br/>has neighbors?"}
     HasNeighbors -- no --> AddAll["Every candidate → ADD"]
-    HasNeighbors -- yes --> Decide["LLM decision call<br/>decide_actions()"]
+    HasNeighbors -- yes --> Decide["One batched LLM decision call<br/>decide_actions()"]
     Decide --> Validate["validate_decision()<br/>missing or unknown target → ADD"]
 
-    Validate --> Apply{"Action"}
-    AddAll --> Apply
+    Validate --> ApplySpecific["Apply specific candidates first<br/>resolve their stored memory IDs"]
+    AddAll --> ApplySpecific
+    ApplySpecific --> ApplyGeneric["Apply generic candidates second;<br/>link each with supported_by → specific ID"]
+    ApplyGeneric --> Apply{"Action"}
     Apply -- ADD --> DoAdd["Insert new record<br/>+ embedding"]
-    Apply -- UPDATE --> DoUpdate["Rewrite trigger and lesson,<br/>re-embed, reinforce"]
-    Apply -- SUPERSEDE --> DoSupersede["Insert new record,<br/>retire old one"]
-    Apply -- NOOP --> DoNoop["Reinforce matched record,<br/>content unchanged"]
+    Apply -- UPDATE --> DoUpdate["Refine same-level memory,<br/>merge links, re-embed, reinforce"]
+    Apply -- SUPERSEDE --> DoSupersede["Insert replacement;<br/>add superseded_by link"]
+    Apply -- NOOP --> DoNoop["Reinforce matched record;<br/>merge support link"]
 
     DoAdd --> Result(["IngestResult"])
     DoUpdate --> Result
@@ -124,22 +128,27 @@ sequenceDiagram
     C->>E: remember(scope, text)
     E->>E: SalienceGate.allows_text()
     E->>L: extract(messages, ExtractionResult)
-    L-->>E: candidates
+    L-->>E: specific candidates + optional generic rules
     E->>E: drop candidates with salience < 0.3
     E->>M: embed([trigger_condition, ...])
     M-->>E: vectors
-    loop each candidate
-        E->>S: vector_search(scope, vector, top_k)
+    loop each candidate at its abstraction level
+        E->>S: vector_search(scope, vector, top_k, level)
         S-->>E: hits with similarity
         E->>E: keep similarity ≥ 0.4, drop expired
     end
-    E->>L: extract(messages, ReconciliationPlan)
+    E->>L: one batched extract(messages, ReconciliationPlan)
     L-->>E: decisions
     E->>E: validate_decision() per candidate
-    E->>S: add / update / get + update
+    E->>S: apply specifics and resolve IDs
+    E->>S: apply generic rules with supported_by links
     S-->>E: ok
     E-->>C: IngestResult
 ```
+
+`store_memory()` remains an explicit one-record save by default. With `generalize=True`, its existing enrichment call may also return a bounded generic candidate; the specific record is still inserted directly and the generic one goes through same-scope, level-1 reconciliation.
+
+Specific candidates preserve concrete entity names. Up to three exact, source-checked `specific_anchors` are enforced in the specific trigger and lesson, keeping named products searchable even if extraction accidentally phrases the candidate generically. Only the generic candidate de-lexicalizes those names.
 
 ## 4. Reconciliation rules
 
@@ -148,9 +157,9 @@ How each action changes stored state.
 | Action | Stored effect | Reinforcement | Notes |
 | --- | --- | --- | --- |
 | `ADD` | New `active` record with embedding | none | TTL sets `short_term` and `expires_at`; otherwise `long_term` |
-| `UPDATE` | Target keeps its ID; trigger, lesson, and embedding are replaced | `+1` count, `last_reinforced_at` set | Salience becomes the max of old and new |
-| `SUPERSEDE` | New record added; target set to `superseded` with `superseded_by` | none on target | Old record stays in the store until pruned |
-| `NOOP` | Target content unchanged | `+1` count, `last_reinforced_at` set | Repeat observation counts as reinforcement |
+| `UPDATE` | Same-level target keeps its ID; trigger, lesson, and embedding are refined; links are unioned | `+1` count, `last_reinforced_at` set | Salience becomes the max of old and new |
+| `SUPERSEDE` | New same-level record added; target set to `superseded` with a `superseded_by` link | none on target | Old record stays in the store until pruned |
+| `NOOP` | Target content unchanged; incoming support links are still unioned | `+1` count, `last_reinforced_at` set | Repeat observation counts as reinforcement |
 
 ## 5. Read path: `recall()`
 
@@ -165,7 +174,8 @@ flowchart TD
     Lex --> Live
     Live --> RRF["Reciprocal rank fusion<br/>score = Σ 1 / (60 + rank)"]
     RRF --> Score["Composite score per record:<br/>0.5 relevance + 0.2 salience<br/>+ 0.2 recency + 0.1 reinforcement"]
-    Score --> Top["Sort, keep top limit"]
+    Score --> Specificity["Slight 0.93 multiplier<br/>for generic memories"]
+    Specificity --> Top["Sort, keep top limit"]
     Top --> Label["Label source:<br/>vector, lexical, or hybrid"]
     Label --> Out(["list of RecallHit"])
 ```
@@ -184,8 +194,8 @@ flowchart TD
         C1["Scan active records"] --> C2{"expires_at ≤ now?"}
         C2 -- yes --> C3["Mark expired"]
         C2 -- no --> C4["Keep as live"]
-        C4 --> C5["Merge near-duplicates<br/>same horizon, cosine ≥ 0.92<br/>stronger record survives"]
-        C5 --> C6["Duplicates → superseded<br/>survivor gets summed reinforcement,<br/>max salience, later expiry"]
+        C4 --> C5["Merge near-duplicates<br/>same scope, horizon, abstraction level,<br/>cosine ≥ 0.92"]
+        C5 --> C6["Duplicates → superseded link<br/>survivor unions links and reinforcement"]
         C6 --> C7{"Unreinforced and<br/>older than 60 days?"}
         C7 -- yes --> C8["salience × 0.9"]
         C7 -- no --> C9["Unchanged"]
@@ -193,7 +203,7 @@ flowchart TD
 
     subgraph prune["prune with optional scope"]
         P1["Scan expired and superseded"] --> P2{"updated_at older<br/>than 30 days?"}
-        P2 -- yes --> P3["Hard delete"]
+        P2 -- yes --> P3["Remove inbound links,<br/>then hard delete"]
         P2 -- no --> P4["Keep"]
     end
 ```
@@ -220,7 +230,12 @@ classDiagram
         +datetime updated_at
         +datetime last_reinforced_at
         +datetime expires_at
-        +str superseded_by
+        +int abstraction_level
+        +list links
+    }
+    class MemoryLink {
+        +str type
+        +str memory_id
     }
     class WisdomCandidate {
         +str trigger_condition
@@ -228,6 +243,11 @@ classDiagram
         +float salience
         +Horizon horizon
         +int ttl_seconds
+    }
+    class ExtractionCandidate {
+        +WisdomCandidate specific
+        +list specific_anchors
+        +WisdomCandidate generic optional
     }
     class EventPayload {
         +str event_type
@@ -253,9 +273,11 @@ classDiagram
     WisdomRecord --> Scope
     WisdomRecord --> Horizon
     WisdomRecord --> MemoryStatus
+    WisdomRecord --> MemoryLink
     EventPayload --> Scope
     RecallHit --> WisdomRecord
     WisdomCandidate ..> WisdomRecord : becomes on ADD
+    ExtractionCandidate --> WisdomCandidate
 ```
 
 ## 8. Record lifecycle
@@ -298,7 +320,8 @@ erDiagram
         text updated_at
         text last_reinforced_at
         text expires_at
-        text superseded_by
+        integer abstraction_level
+        text links "JSON typed links"
         blob embedding
     }
     MEMORIES_FTS {
@@ -310,9 +333,14 @@ erDiagram
 ```
 
 - `META` stores `embedding_model` and `dimensions`. Opening the database with different values raises an error.
+- Migration `0002_generalized_memories` adds `abstraction_level` and JSON `links`, and backfills existing `superseded_by` values before dropping that column.
+- The migration runner safely baselines a known legacy database that already has the complete initial schema but an empty/missing Alembic revision, then applies pending migrations. It does not baseline partial or already-generalized schemas.
 - `idx_memories_scope` covers `(tenant_id, namespace, app_id, user_id, status)` for scope-filtered queries.
 - `embedding` is a float32 array stored as bytes.
 - Vector search loads active embeddings for the scope and scores them with NumPy. There is no vector index.
+- SQLite CRUD and ordinary queries use SQLAlchemy ORM mappings in `stores/orm.py`. The FTS5 `MATCH`/`bm25()` query remains parameterized SQL because SQLite FTS5 ranking is not represented by the ORM.
+- `links` is the single memory-to-memory link field. `superseded_by` points from a retired memory to its replacement; `supported_by` on a generic memory points to the specific memory supporting it. Links are exact-scope and cleaned when records are pruned.
+- `abstraction_level` is `0` (specific) or `1` (generic). Both are independently searchable in the same scope; reconciliation and consolidation compare only records at the same level.
 
 ## 10. Runtime configuration
 

@@ -26,11 +26,21 @@ class MemoryStore(Protocol):
     async def list_active(self, scope: Scope) -> list[WisdomRecord]: ...
 
     async def vector_search(
-        self, scope: Scope, embedding: Sequence[float], limit: int
+        self,
+        scope: Scope,
+        embedding: Sequence[float],
+        limit: int,
+        *,
+        abstraction_level: int | None = None,
     ) -> list[tuple[WisdomRecord, float]]: ...
 
     async def text_search(
-        self, scope: Scope, query: str, limit: int
+        self,
+        scope: Scope,
+        query: str,
+        limit: int,
+        *,
+        abstraction_level: int | None = None,
     ) -> list[tuple[WisdomRecord, float]]: ...
 
 

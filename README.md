@@ -60,6 +60,12 @@ asyncio.run(main())
 
 `format_recall` returns an empty string when nothing matches, so it's safe to append unconditionally. Pass `style="markdown"` for a Markdown block instead of XML.
 
+For an explicit save that should not be dropped by salience filtering, use
+`await engine.store_memory(scope, text)`. Explicit saves create one specific memory by
+default. Pass `generalize=True` to let the same enrichment call also propose a bounded,
+generic rule; Marma reconciles that rule separately at the same scope and links it to the
+specific memory that supports it.
+
 ## Using marma in your app
 
 Create the engine once per process, and set `OPENAI_API_KEY` in the environment before the app starts.

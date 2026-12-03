@@ -20,10 +20,11 @@ from typing import Any
 from flask import Flask, jsonify, request, send_from_directory
 from sqlalchemy import create_engine as create_sync_engine
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from werkzeug.exceptions import HTTPException
 
 from marma import EventPayload, MarmaSettings, Scope, create_engine, event_to_text, format_recall
-from marma.stores.sqlite import memories as memories_table
+from marma.stores.orm import MemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = Path(__file__).resolve().parent
@@ -63,17 +64,22 @@ def parse_scope(payload: dict[str, Any]) -> Scope:
     )
 
 
-LISTING_COLUMNS = [column for column in memories_table.c if column.name != "embedding"]
-
-
 def load_memories(tenant_id: str) -> list[dict[str, Any]]:
     statement = (
-        select(*LISTING_COLUMNS)
-        .where(memories_table.c.tenant_id == tenant_id)
-        .order_by(memories_table.c.created_at.desc())
+        select(MemoryRow)
+        .where(MemoryRow.tenant_id == tenant_id)
+        .order_by(MemoryRow.created_at.desc())
     )
-    with listing_engine.connect() as connection:
-        return [dict(row._mapping) for row in connection.execute(statement)]
+    with Session(listing_engine) as session:
+        rows = session.scalars(statement).all()
+        return [
+            {
+                column.key: getattr(row, column.key)
+                for column in MemoryRow.__table__.columns
+                if column.key != "embedding"
+            }
+            for row in rows
+        ]
 
 
 @app.get("/")
