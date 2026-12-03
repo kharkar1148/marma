@@ -66,7 +66,8 @@ async def test_calendar_event_creates_memories_and_is_recallable() -> None:
                         trigger_condition="traveling to Lisbon",
                         lesson="book the tram 28 early",
                         salience=0.8,
-                    )
+                    ),
+                    generic=None,
                 )
             ]
         )

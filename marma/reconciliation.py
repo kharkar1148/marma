@@ -11,7 +11,8 @@ from marma.protocols import LLMProvider
 EXTRACTION_SYSTEM_PROMPT = """You distill reusable procedural wisdom from events and conversations.
 Return distinct candidates. Each candidate has:
 - specific: a faithful, concrete lesson for the exact situation in the source.
-- generic: optionally, a more broadly applicable rule supported by that same source.
+- generic: a more broadly applicable rule, or null only if the specific lesson is genuinely
+  one-off and has no reusable action or cause-and-effect pattern.
 For `specific`, preserve named products, services, organizations, projects, model numbers,
 and other identifying details from the source in both the trigger and lesson when relevant.
 Never replace a named entity in `specific` with a category such as "a subscription".
@@ -20,10 +21,16 @@ the source that must remain searchable on the specific memory. Return an empty l
 there are none.
 For `generic` only, remove one-off entity/project names while preserving preconditions.
 For both, `trigger_condition` describes when the lesson applies and `lesson` says what to do.
-Only create a generic lesson when the source supports a repeatable rule or cause-and-effect
-lesson. Preserve all preconditions and boundaries that make the generic rule valid. Return
+For every repeatable action or cause-and-effect rule, you MUST produce a generic candidate
+at the narrowest safe broader category. A single named example is enough when it states a
+reusable mechanism; do not return null merely because the source mentions only one brand or
+instance. Preserve all preconditions and boundaries that make the generic rule valid. Return
 null for isolated facts, speculation, or unsafe generalizations. Do not emit a generic
 paraphrase as the specific lesson or a specific paraphrase as the generic lesson.
+
+Example: “Cancel BahnCard 25 after subscribing to avoid auto-renewal” should produce a
+specific lesson naming BahnCard 25 and a generic lesson for auto-renewing subscriptions
+that the user does not intend to continue beyond the initial term.
 Skip routine events, one-off facts, and small talk unless they support a reusable lesson.
 Set `salience` from 0 to 1 by how useful and important the lesson is.
 Set `ttl_seconds` only when the lesson is clearly temporary. Otherwise leave it null.
@@ -46,7 +53,9 @@ Refer to candidates by their candidate_index. Give a short reason."""
 class ExtractionCandidate(BaseModel):
     specific: WisdomCandidate
     specific_anchors: list[str] = Field(default_factory=list, max_length=3)
-    generic: WisdomCandidate | None = None
+    generic: WisdomCandidate | None = Field(
+        description="A bounded reusable generalization, or null only for a genuinely one-off fact."
+    )
 
 
 class ExtractionResult(BaseModel):

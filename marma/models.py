@@ -51,7 +51,9 @@ class ExplicitMemory(BaseModel):
     lesson: str = ""
     tags: list[str] = Field(default_factory=list)
     specific_anchors: list[str] = Field(default_factory=list, max_length=3)
-    generic: WisdomCandidate | None = None
+    generic: WisdomCandidate | None = Field(
+        description="A bounded reusable generalization when requested, otherwise null."
+    )
 
 
 class MemoryLinkType(StrEnum):

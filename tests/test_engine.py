@@ -48,7 +48,9 @@ def candidate(
 
 
 def extraction(*items: WisdomCandidate) -> ExtractionResult:
-    return ExtractionResult(candidates=[ExtractionCandidate(specific=item) for item in items])
+    return ExtractionResult(
+        candidates=[ExtractionCandidate(specific=item, generic=None) for item in items]
+    )
 
 
 def decision(action: ReconciliationAction, target_id: str | None = None) -> ReconciliationPlan:
@@ -135,6 +137,7 @@ async def test_remember_adds_supported_generic_without_an_extra_extraction_call(
     generic = candidate(
         trigger="buying an auto-renewing subscription",
         lesson="turn off renewal after purchase when paid access continues",
+        salience=0.1,
     )
     llm = FakeLLM(
         candidates=ExtractionResult(
@@ -170,6 +173,7 @@ async def test_remember_adds_supported_generic_without_an_extra_extraction_call(
         link.type == MemoryLinkType.SUPPORTED_BY and link.memory_id == specific_record.id
         for link in generic_record.links
     )
+    assert generic_record.salience == specific_record.salience
 
 
 async def test_specific_anchor_survives_generalized_extraction_and_recall() -> None:
@@ -555,6 +559,7 @@ async def test_store_memory_uses_llm_to_enrich_trigger_and_tags() -> None:
             trigger_condition="planning a month of spending",
             lesson="Keep dining out under 150 a month",
             tags=["budget", "expenses"],
+            generic=None,
         )
     )
     embedder = FakeEmbedder({"planning a month of spending": [1.0, 0.0, 0.0]})
@@ -644,6 +649,7 @@ async def test_store_memory_caps_tags_per_memory() -> None:
             trigger_condition="budgeting",
             lesson=text,
             tags=["budget", "savings", "expenses", "travel", "home", "work"],
+            generic=None,
         )
     )
     engine = MarmaEngine(
@@ -665,6 +671,7 @@ async def test_store_memory_uses_bundled_allowlist_by_default() -> None:
             trigger_condition="budgeting",
             lesson=text,
             tags=["budget", "brand-new"],
+            generic=None,
         )
     )
     engine = MarmaEngine(
@@ -686,6 +693,7 @@ async def test_store_memory_restricts_tags_to_allowlist() -> None:
             trigger_condition="budgeting",
             lesson=text,
             tags=["budget", "made-up", "TRAVEL", "food"],
+            generic=None,
         )
     )
     engine = MarmaEngine(
@@ -703,7 +711,9 @@ async def test_store_memory_restricts_tags_to_allowlist() -> None:
 async def test_store_memory_uses_allowlist_canonical_spelling() -> None:
     text = "Keep dining out under 150"
     llm = FakeLLM(
-        explicit=ExplicitMemory(trigger_condition="budgeting", lesson=text, tags=["TRAVEL"])
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting", lesson=text, tags=["TRAVEL"], generic=None
+        )
     )
     engine = MarmaEngine(
         store=InMemoryStore(),
@@ -731,7 +741,9 @@ async def test_allowlist_does_not_count_existing_unknown_tags() -> None:
     await store.add(existing, [1.0, 0.0, 0.0])
     text = "Keep dining out under 150"
     llm = FakeLLM(
-        explicit=ExplicitMemory(trigger_condition="budgeting", lesson=text, tags=["home"])
+        explicit=ExplicitMemory(
+            trigger_condition="budgeting", lesson=text, tags=["home"], generic=None
+        )
     )
     engine = MarmaEngine(
         store=store,

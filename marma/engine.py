@@ -48,9 +48,12 @@ named entity with a broad category in the specific memory.
 - trigger_condition: the situation in which this memory is useful, in under 12 words.
 - lesson: the memory itself, concise and faithful to the text. Do not add facts.
 - tags: up to 3 tags copied exactly from the allowed list. Never invent a tag.
-If the caller asks for generalization, optionally provide `generic` only when the text
-supports a repeatable rule. Remove one-off entity/project names but preserve conditions
-that make the rule valid. Return null for isolated facts or unsafe generalizations.
+If the caller asks for generalization, you MUST provide `generic` when the source states
+a repeatable action or cause-and-effect rule, even if it gives only one named example.
+Generalize to the narrowest safe broader category. Remove one-off entity/project names but
+preserve conditions that make the rule valid. Return null only for isolated facts or unsafe
+generalizations. Example: a BahnCard 25 auto-renewal instruction supports a generic rule
+about auto-renewing subscriptions the user does not intend to continue.
 
 Allowed tags: {allowed}"""
 
@@ -200,6 +203,7 @@ class MarmaEngine:
             generic = enriched.generic.model_copy(
                 update={
                     "tags": _choose_tags(enriched.generic.tags, allowed),
+                    "salience": max(enriched.generic.salience, candidate.salience),
                 }
             )
             await self._reconcile_generic(scope, generic, record.id)
@@ -312,9 +316,12 @@ class MarmaEngine:
                 continue
             specific_index = len(to_embed)
             to_embed.append((specific, 0, None))
-            if pair.generic is not None and self._salience.allows_candidate(pair.generic):
+            if pair.generic is not None:
+                generic = pair.generic.model_copy(
+                    update={"salience": max(pair.generic.salience, specific.salience)}
+                )
                 generic_index = len(to_embed)
-                to_embed.append((pair.generic, 1, specific_index))
+                to_embed.append((generic, 1, specific_index))
                 generic_parent[generic_index] = specific_index
 
         if not to_embed:

@@ -41,7 +41,8 @@ def fake_providers() -> tuple[FakeLLM, FakeEmbedder]:
                         trigger_condition=TRIGGER,
                         lesson="run migrations before deploying",
                         salience=0.8,
-                    )
+                    ),
+                    generic=None,
                 )
             ]
         )
