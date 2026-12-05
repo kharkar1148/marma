@@ -4,7 +4,7 @@ A framework-agnostic Python memory engine. `marma` turns app events and chat int
 
 ## Install
 
-`marma` is not on PyPI yet. Install it from a local checkout:
+`marma` is not on PyPI yet. Install it from a local checkout or directly from a release tag:
 
 ```bash
 # Poetry, in your application's project
@@ -12,6 +12,9 @@ poetry add /path/to/marma
 
 # or pip
 pip install /path/to/marma
+
+# or pip, pinned to a released git tag
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.3"
 ```
 
 Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `OPENAI_API_KEY`.
@@ -226,6 +229,40 @@ poetry run pytest
 poetry run ruff check .
 poetry run mypy
 ```
+
+### Releases
+
+The package version is derived from the git tag at build time by
+[`poetry-dynamic-versioning`](https://github.com/mtkennerly/poetry-dynamic-versioning).
+Release tags must look like `v0.0.4` (a `v` followed by a three-part version).
+Pre-release tags must look like `v0.0.4-dev1`; the number is required. A tag
+without one (`v0.0.4-dev`) is ignored, because it would serialize to `0.0.4`
+and be indistinguishable from the release.
+
+To publish a new version, tag the commit and install/build from that tag:
+
+```bash
+git tag -a v0.0.4 -m "v0.0.4"
+git push origin v0.0.4
+
+poetry build                       # produces marma-0.0.4.tar.gz / .whl
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+```
+
+For local testing, either install an untagged commit or use a dev tag:
+
+```bash
+# Untagged commit: 0.0.4.post2.dev0+3779705
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@<commit-sha>"
+
+# Dev tag: 0.0.4.dev1
+git tag -a v0.0.4-dev1 -m "v0.0.4-dev1"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4-dev1"
+```
+
+If a release tag and a dev tag point at the same commit, the release tag wins.
+Note that PEP 440 sorts `0.0.4.dev1` before the `0.0.4` release, so pip will not
+"upgrade" from `0.0.4` to `0.0.4.dev1` unless you pass `--force-reinstall`.
 
 ### SQLite schema migrations
 
