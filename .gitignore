@@ -1,12 +1,16 @@
 # Secrets and local configuration
 .env
-envs/
+envs/*
+!envs/.env.example
 
 # Local data and databases
 data/
 *.db
 *.db-wal
 *.db-shm
+
+# Evaluation artifacts
+evals/results/
 
 # Python and tooling
 __pycache__/

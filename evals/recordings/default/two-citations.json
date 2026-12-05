@@ -1,0 +1,18 @@
+{
+  "calls": [
+    {
+      "response_model": "Recommendation",
+      "response": {
+        "recommendation": "Get manager approval before issuing the $1500 refund; finance must approve anything above $2000.",
+        "steps": [
+          "Ask a manager to approve the refund.",
+          "Escalate to finance if the refund exceeds $2000."
+        ],
+        "memory_ids": [
+          "refund-policy",
+          "refund-limit"
+        ]
+      }
+    }
+  ]
+}

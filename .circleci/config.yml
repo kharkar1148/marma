@@ -26,6 +26,9 @@ jobs:
       - run:
           name: Run tests
           command: poetry run pytest
+      - run:
+          name: Run replay evals
+          command: poetry run python -m evals run --suite all --mode replay
 
 workflows:
   test:

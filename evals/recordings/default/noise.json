@@ -1,0 +1,10 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": []
+      }
+    }
+  ]
+}

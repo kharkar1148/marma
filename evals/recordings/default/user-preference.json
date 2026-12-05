@@ -1,0 +1,23 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "writing incident reports for Priya",
+              "lesson": "use concise bullet summaries",
+              "salience": 0.7,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [],
+            "generic": null
+          }
+        ]
+      }
+    }
+  ]
+}

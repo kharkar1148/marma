@@ -1,0 +1,12 @@
+{
+  "calls": [
+    {
+      "response_model": "Recommendation",
+      "response": {
+        "recommendation": "No stored lesson applies to this deploy situation.",
+        "steps": [],
+        "memory_ids": []
+      }
+    }
+  ]
+}

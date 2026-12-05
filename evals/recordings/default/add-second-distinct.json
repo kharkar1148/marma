@@ -1,0 +1,23 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "office coffee order",
+              "lesson": "order whole beans",
+              "salience": 0.5,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [],
+            "generic": null
+          }
+        ]
+      }
+    }
+  ]
+}

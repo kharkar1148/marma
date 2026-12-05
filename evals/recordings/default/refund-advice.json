@@ -1,0 +1,17 @@
+{
+  "calls": [
+    {
+      "response_model": "Recommendation",
+      "response": {
+        "recommendation": "Get manager approval before issuing the $900 refund.",
+        "steps": [
+          "Ask a manager to approve the refund.",
+          "Issue the refund only after approval."
+        ],
+        "memory_ids": [
+          "refund-policy"
+        ]
+      }
+    }
+  ]
+}

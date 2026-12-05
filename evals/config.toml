@@ -1,0 +1,19 @@
+[defaults]
+llm_model = "gpt-4o-mini"
+embedding_model = "text-embedding-3-small"
+clock = "2026-01-01T00:00:00Z"
+
+[thresholds.recall]
+recall_at_5 = 0.85
+forbidden_rate = 0.0
+
+[thresholds.reconciliation]
+action_accuracy = 0.85
+final_accuracy = 0.85
+
+[thresholds.extraction]
+f1 = 0.75
+forbidden_rate = 0.0
+
+[thresholds.advice]
+citation_recall = 0.80

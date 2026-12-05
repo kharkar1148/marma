@@ -12,15 +12,24 @@ Before writing code, answer three questions:
 
 ## 2. Install
 
+`marma` is not on PyPI yet. Install it from a release tag or a local checkout:
+
 ```bash
-poetry add marma
+# pip, pinned to a released git tag (recommended)
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+
+# or Poetry
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.0.4"
+
+# or from a local checkout, in editable mode
+pip install -e /path/to/marma
 ```
 
 `marma` needs Python 3.13 or later. Its main dependencies are Pydantic, NumPy, the OpenAI SDK, SQLAlchemy, and aiosqlite.
 
 ## 3. Configure
 
-Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed):
+Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed). For local development, `make env` creates `envs/.env` from the bundled template; fill in `OPENAI_API_KEY` and adjust the models if needed.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
