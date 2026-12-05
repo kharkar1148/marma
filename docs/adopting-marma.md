@@ -36,7 +36,7 @@ Set these environment variables in your deployment (secrets manager, container e
 | `OPENAI_API_KEY` | Yes, unless set below | Used for both LLM and embeddings |
 | `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction and advice |
 | `MARMA_EMBEDDING_API_KEY` | No | Overrides `OPENAI_API_KEY` for embeddings |
-| `MARMA_LLM_MODEL` | No | Default `gpt-4o-mini`. Must support structured outputs |
+| `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. Must support structured outputs |
 | `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
 | `MARMA_EMBEDDING_DIMENSIONS` | No | Set this when using a model that returns other than 1536 dimensions |
 | `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |

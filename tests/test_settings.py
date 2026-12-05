@@ -20,7 +20,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_defaults_when_no_env() -> None:
     settings = MarmaSettings()
     assert settings.llm_provider == "openai"
-    assert settings.llm_model == "gpt-4o-mini"
+    assert settings.llm_model == "gpt-6-luna"
     assert settings.embedding_model == "text-embedding-3-small"
     assert settings.llm_api_key is None
 
@@ -69,7 +69,9 @@ def test_missing_embedding_key_names_the_variable() -> None:
         build_embedding_provider(MarmaSettings())
 
 
-def test_embedding_dimensions_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_embedding_dimensions_default_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("MARMA_EMBEDDING_API_KEY", "emb-key")
     provider = build_embedding_provider(MarmaSettings())
     assert provider.dimensions == 1536

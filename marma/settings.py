@@ -9,7 +9,7 @@ class MarmaSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MARMA_", extra="ignore")
 
     llm_provider: Literal["openai"] = "openai"
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "gpt-6-luna"
     llm_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("MARMA_LLM_API_KEY", "OPENAI_API_KEY"),

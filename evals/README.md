@@ -147,9 +147,9 @@ them with real model responses.
 
 ```bash
 python -m evals run --suite all --mode replay
-python -m evals run --suite recall,reconciliation --mode live --models gpt-4o-mini,gpt-4.1-mini
+python -m evals run --suite recall,reconciliation --mode live --models gpt-6-luna,gpt-4.1-mini
 python -m evals run --suite extraction --case meeting-followup --mode replay
-python -m evals run --suite advice --mode live --judge-model gpt-4o-mini
+python -m evals run --suite advice --mode live --judge-model gpt-6-luna
 python -m evals compare evals/results/<first> evals/results/<second>
 ```
 

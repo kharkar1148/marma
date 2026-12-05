@@ -1,7 +1,7 @@
 # Project Plan: `marma`
 
 ## 1. Project Scope & Core Goal
-**`marma`** (`import marma`) is an open-source, framework-agnostic Python memory engine that ingests structured app events and chat interactions, distills them into durable **procedural wisdom** (`trigger_condition -> lesson` rules), and retrieves relevant lessons when matching situations occur.
+**`marma`** (`import marma`) is an open-source, framework-agnostic Python memory engine that ingests any text or event (chat messages, app events, documents, notes, or anything else describable), distills them into durable **procedural wisdom** (`trigger_condition -> lesson` rules), and retrieves relevant lessons when matching situations occur.
 
 * **Core Differentiator:** Event-driven procedural wisdom with explicit `short_term` vs. `long_term` horizons, TTL expiration, and state reconciliation (`ADD` / `UPDATE` / `SUPERSEDE` / `NOOP`)—embeddable in a single SQLite file with zero external servers.
 * **Tech Stack:**

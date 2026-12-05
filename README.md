@@ -1,6 +1,8 @@
 # marma
 
-A framework-agnostic Python memory engine. `marma` turns app events and chat interactions into reusable procedural lessons (`trigger_condition -> lesson`), stores them in a single SQLite file, and recalls the relevant ones when a similar situation comes up.
+A framework-agnostic memory layer for AI agents and LLM applications. `marma` turns any text or event — chat messages, app events, documents, notes, or anything else you can describe — into reusable procedural lessons (`trigger_condition -> lesson`), stores them in a single SQLite file, and recalls the relevant lessons when a similar situation comes up, so your agent can apply past experience instead of starting from zero.
+
+Marma uses an LLM to extract lessons and reconcile new information with existing memories, and embeddings to retrieve the relevant ones later. It works with OpenAI and any OpenAI-compatible endpoint, including Ollama, Groq, and OpenRouter.
 
 ## Install
 
@@ -27,7 +29,7 @@ Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `MARMA_LLM_API_KEY` | API key for extraction and reconciliation | falls back to `OPENAI_API_KEY` |
-| `MARMA_LLM_MODEL` | Chat model | `gpt-4o-mini` |
+| `MARMA_LLM_MODEL` | Chat model | `gpt-6-luna` |
 | `MARMA_LLM_BASE_URL` | OpenAI-compatible endpoint (Ollama, Groq, OpenRouter, ...) | OpenAI |
 | `MARMA_EMBEDDING_API_KEY` | API key for embeddings | falls back to `OPENAI_API_KEY` |
 | `MARMA_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |

@@ -74,7 +74,7 @@ async def _run_single_model(
     clock = _parse_clock(str(defaults.get("clock", "2026-01-01T00:00:00Z")))
     settings = _settings_for(
         MarmaSettings(),
-        model if model is not None else str(defaults.get("llm_model", "gpt-4o-mini")),
+        model if model is not None else str(defaults.get("llm_model", "gpt-6-luna")),
         args.embedding_model or defaults.get("embedding_model"),
     )
     embedder_choice = args.embedder
@@ -90,7 +90,9 @@ async def _run_single_model(
 
     run = RunResult(
         model=model if model is not None else settings.llm_model,
-        embedding_model=settings.embedding_model if embedder_choice == "openai" else "hash-256",
+        embedding_model=(
+            settings.embedding_model if embedder_choice == "openai" else "hash-256"
+        ),
         mode=args.mode,
         thresholds=thresholds,
     )
@@ -103,7 +105,9 @@ async def _run_single_model(
             cases = [case for case in cases if case.id in selected_cases]
         suite_result = SuiteResult(suite=suite_name)
         for case in cases:
-            with tempfile.TemporaryDirectory(prefix=f"marma-eval-{suite_name}-") as temp_dir:
+            with tempfile.TemporaryDirectory(
+                prefix=f"marma-eval-{suite_name}-"
+            ) as temp_dir:
                 providers: ProviderBundle = build_providers(
                     case_id=case.id,
                     mode=args.mode,
@@ -204,7 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run = subparsers.add_parser("run", help="run evaluation suites")
-    run.add_argument("--suite", default="all", help="all or comma-separated suite names")
+    run.add_argument(
+        "--suite", default="all", help="all or comma-separated suite names"
+    )
     run.add_argument("--case", action="append", help="only run a case id (repeatable)")
     run.add_argument("--mode", choices=["replay", "live", "record"], default="replay")
     run.add_argument("--model", help="LLM model for live/record runs")
