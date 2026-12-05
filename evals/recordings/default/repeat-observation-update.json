@@ -1,0 +1,36 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "deploy fails on staging",
+              "lesson": "run migrations before deploying",
+              "salience": 0.8,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [],
+            "generic": null
+          }
+        ]
+      }
+    },
+    {
+      "response_model": "ReconciliationPlan",
+      "response": {
+        "decisions": [
+          {
+            "candidate_index": 0,
+            "action": "UPDATE",
+            "target_id": "m1",
+            "reason": "same staging deploy situation"
+          }
+        ]
+      }
+    }
+  ]
+}

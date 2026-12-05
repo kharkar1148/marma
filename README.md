@@ -237,6 +237,12 @@ make check               # ruff, mypy, and pytest
 Run individual tools with `make lint`, `make typecheck`, or `make test`. Start
 the demo UI with `make run-ui`.
 
+Run the deterministic evaluation suite with `make eval`. It uses committed replay
+cassettes and a local hashing embedder, so no API key is needed. Use
+`make eval-live` to measure the configured live model, and `make eval-record` to
+refresh cassettes. See [`evals/README.md`](evals/README.md) for datasets, metrics,
+and CLI flags.
+
 ### Releases
 
 The package version is derived from the git tag at build time by

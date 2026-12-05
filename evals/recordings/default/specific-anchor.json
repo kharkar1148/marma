@@ -1,0 +1,32 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "buying a BahnCard 25",
+              "lesson": "cancel the renewal after purchase",
+              "salience": 0.8,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [
+              "BahnCard 25"
+            ],
+            "generic": {
+              "trigger_condition": "buying an auto-renewing subscription",
+              "lesson": "turn off renewal after purchase when paid access continues",
+              "salience": 0.9,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

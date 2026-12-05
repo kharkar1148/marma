@@ -1,0 +1,30 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "staging deploy fails",
+              "lesson": "run migrations before deploying",
+              "salience": 0.8,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [],
+            "generic": {
+              "trigger_condition": "deploy failures caused by pending migrations",
+              "lesson": "run migrations before deploying",
+              "salience": 0.9,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

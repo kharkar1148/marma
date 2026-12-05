@@ -1,0 +1,23 @@
+{
+  "calls": [
+    {
+      "response_model": "ExtractionResult",
+      "response": {
+        "candidates": [
+          {
+            "specific": {
+              "trigger_condition": "watering the office plant",
+              "lesson": "water the plant on Fridays",
+              "salience": 0.1,
+              "horizon": "long_term",
+              "ttl_seconds": null,
+              "tags": []
+            },
+            "specific_anchors": [],
+            "generic": null
+          }
+        ]
+      }
+    }
+  ]
+}

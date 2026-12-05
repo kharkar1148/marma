@@ -9,6 +9,9 @@ data/
 *.db-wal
 *.db-shm
 
+# Evaluation artifacts
+evals/results/
+
 # Python and tooling
 __pycache__/
 *.py[cod]
