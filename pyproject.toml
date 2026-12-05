@@ -1,6 +1,6 @@
 [project]
 name = "marma"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Framework-agnostic memory engine that distills events and chats into procedural wisdom."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -17,6 +17,21 @@ dependencies = [
 [tool.poetry]
 packages = [{ include = "marma" }]
 include = [{ path = "marma/stores/migrations/script.py.mako", format = ["sdist", "wheel"] }]
+# Placeholder required by Poetry; the real version is derived from the git tag
+# by poetry-dynamic-versioning at build time.
+version = "0.0.0"
+
+[tool.poetry.requires-plugins]
+poetry-dynamic-versioning = { version = ">=1.0.0,<2.0.0", extras = ["plugin"] }
+
+[tool.poetry-dynamic-versioning]
+enable = true
+vcs = "git"
+# Supports release tags (v0.0.3) and dev tags with a number (v0.0.3-dev1).
+# Dunamai prefers the release tag when both point at the same commit.
+# The number is required: v0.0.3-dev would otherwise be serialized as 0.0.3.
+pattern = '^v(?P<base>\d+\.\d+\.\d+)(?:-(?P<stage>dev)(?P<revision>\d+))?$'
+fix-shallow-repository = true
 
 [dependency-groups]
 dev = [
@@ -28,8 +43,8 @@ dev = [
 ]
 
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core>=2.0.0,<3.0.0", "poetry-dynamic-versioning>=1.0.0,<2.0.0"]
+build-backend = "poetry_dynamic_versioning.backend"
 
 [tool.ruff]
 line-length = 100

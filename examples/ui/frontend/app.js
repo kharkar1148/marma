@@ -13,13 +13,6 @@ const SAMPLES = [
   "Flights booked through the corporate portal are reimbursed only if they're economy class and booked at least 14 days ahead.",
   "My sister's birthday is on March 9, and she likes peonies more than roses.",
   "When I travel to Lisbon, the 28 tram is the fastest way to reach Alfama, but it gets packed after 10am.",
-  "Dinner reservations at the place near the office need to be made 48 hours ahead, or the host won't hold the table.",
-  "The gym membership auto-renews on the 1st of each month, so cancel before the 25th to avoid the charge.",
-  "Our Q3 offsite budget capped at $4,000 per person, and anything over needs a VP sign-off before booking.",
-  "When packing for a trip longer than a week, do laundry midway instead of bringing extra clothes; the hotel laundry is expensive.",
-  "My partner gets anxious on overnight flights, so book aisle seats with extra legroom and avoid early-morning departures.",
-  "The Thursday team standup moved to 9:30am, and remote folks join by video; the agenda is shared in the channel the night before.",
-  "Keep receipts for any client lunch over $75, since finance audits them quarterly and the policy requires attendee names.",
 ];
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -665,6 +658,7 @@ function applyMemoryFilters() {
     "Salience",
     "Reinforced",
     "Expires",
+    "Actions",
   ];
   const head = el(
     "tr",
@@ -691,10 +685,41 @@ function applyMemoryFilters() {
         el("td", { "data-label": "Salience", text: Number(row.salience).toFixed(2) }),
         el("td", { "data-label": "Reinforced", text: String(row.reinforcement_count) }),
         el("td", { class: "cell-date", "data-label": "Expires", text: formatDate(row.expires_at) }),
+        el("td", { "data-label": "Actions" }, deleteButton(row)),
       ),
     );
   }
   container.append(el("table", {}, el("thead", {}, head), body));
+}
+
+function deleteButton(row) {
+  const button = el("button", {
+    type: "button",
+    class: "ghost icon-button danger",
+    title: `Delete “${row.trigger_condition}”`,
+    "aria-label": `Delete “${row.trigger_condition}”`,
+  });
+  button.innerHTML =
+    '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+  button.addEventListener("click", () => {
+    const confirmed = window.confirm(
+      `Delete this memory?\n\nWhen ${row.trigger_condition}\n${row.lesson}\n\nThis cannot be undone.`,
+    );
+    if (!confirmed) return;
+    withBusy($("#memories-table"), async () => {
+      const data = await api("/api/memories/delete", {
+        scope: getScope(),
+        ids: [row.id],
+      });
+      if (!data.deleted) {
+        showError("That memory could not be deleted.");
+        return;
+      }
+      showToast("Memory deleted.", "success");
+      await refreshMemories();
+    });
+  });
+  return button;
 }
 
 async function refreshMemories() {
