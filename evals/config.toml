@@ -1,5 +1,5 @@
 [defaults]
-llm_model = "gpt-4o-mini"
+llm_model = "gpt-6-luna"
 embedding_model = "text-embedding-3-small"
 clock = "2026-01-01T00:00:00Z"
 
