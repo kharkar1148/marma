@@ -228,6 +228,37 @@ engine = create_engine(
 
 Pass `llm=` or `embedder=` to use your own provider implementation. Any object with the matching `extract` or `embed` method works.
 
+## Evaluations
+
+`marma` ships with an evaluation harness that measures four layers of behavior:
+extraction, reconciliation, recall, and advice. The fastest run is fully offline
+and needs no API key:
+
+```bash
+make eval
+```
+
+This runs every dataset case against committed replay cassettes and a local
+hashing embedder, so it is deterministic and safe to run in CI. It checks the
+engine, not the model.
+
+To measure the real configured model, run:
+
+```bash
+make eval-live
+```
+
+And after an intentional prompt or model change, refresh the replay cassettes:
+
+```bash
+make eval-record
+```
+
+Reports are written to `evals/results/` as JSON and Markdown, and thresholds are
+defined in [`evals/config.toml`](evals/config.toml). See
+[`evals/README.md`](evals/README.md) for datasets, metrics, CLI flags, and how to
+add cases.
+
 ## Development
 
 ```bash
@@ -238,12 +269,6 @@ make check               # ruff, mypy, and pytest
 
 Run individual tools with `make lint`, `make typecheck`, or `make test`. Start
 the demo UI with `make run-ui`.
-
-Run the deterministic evaluation suite with `make eval`. It uses committed replay
-cassettes and a local hashing embedder, so no API key is needed. Use
-`make eval-live` to measure the configured live model, and `make eval-record` to
-refresh cassettes. See [`evals/README.md`](evals/README.md) for datasets, metrics,
-and CLI flags.
 
 ### Releases
 
