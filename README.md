@@ -4,17 +4,18 @@ A framework-agnostic Python memory engine. `marma` turns app events and chat int
 
 ## Install
 
-`marma` is not on PyPI yet. Install it from a local checkout or directly from a release tag:
+`marma` is not on PyPI yet. Install it from a local checkout or directly from a
+release tag:
 
 ```bash
-# Poetry, in your application's project
-poetry add /path/to/marma
+# pip, pinned to a released git tag (recommended)
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
 
-# or pip
-pip install /path/to/marma
+# or Poetry, in your application's project
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.0.4"
 
-# or pip, pinned to a released git tag
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.3"
+# or from a local checkout, in editable mode
+pip install -e /path/to/marma
 ```
 
 Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `OPENAI_API_KEY`.
@@ -33,6 +34,10 @@ Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python
 | `MARMA_EMBEDDING_BASE_URL` | OpenAI-compatible endpoint for embeddings | OpenAI |
 | `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` |
 | `MARMA_DB_PATH` | SQLite database file | `marma.db` |
+
+To create `envs/.env` from the bundled template, run `make env` and fill in
+`OPENAI_API_KEY`. Only that key is required; the models default to the values
+above, and the remaining settings are optional overrides.
 
 The database records the embedding model and dimensions when it is created. Opening it later with different values raises a `ConfigurationError`, so vectors from different models never mix. Use a new database path when you change embedding models.
 
@@ -224,11 +229,13 @@ Pass `llm=` or `embedder=` to use your own provider implementation. Any object w
 ## Development
 
 ```bash
+make env                 # create envs/.env from the template
 poetry install
-poetry run pytest
-poetry run ruff check .
-poetry run mypy
+make check               # ruff, mypy, and pytest
 ```
+
+Run individual tools with `make lint`, `make typecheck`, or `make test`. Start
+the demo UI with `make run-ui`.
 
 ### Releases
 

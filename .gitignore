@@ -1,6 +1,7 @@
 # Secrets and local configuration
 .env
-envs/
+envs/*
+!envs/.env.example
 
 # Local data and databases
 data/
