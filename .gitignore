@@ -2,6 +2,7 @@
 .env
 envs/*
 !envs/.env.example
+.python-version
 
 # Local data and databases
 data/
