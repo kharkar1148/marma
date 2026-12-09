@@ -14,6 +14,12 @@ dependencies = [
     "alembic>=1.14,<2.0",
 ]
 
+[project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]
+
+[project.scripts]
+marma-mcp = "marma.mcp.server:main"
+
 [tool.poetry]
 packages = [{ include = "marma" }]
 include = [{ path = "marma/stores/migrations/script.py.mako", format = ["sdist", "wheel"] }]
@@ -40,6 +46,7 @@ dev = [
     "ruff>=0.7",
     "mypy>=1.13",
     "flask (>=3.1.3,<4.0.0)",
+    "mcp (>=2.3,<3)",
 ]
 
 [build-system]

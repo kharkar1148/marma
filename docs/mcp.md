@@ -1,0 +1,148 @@
+# MCP server
+
+`marma` ships with a local [Model Context Protocol](https://modelcontextprotocol.io) server
+so MCP-capable agents can use long-term memory without custom integration. The server runs
+over stdio and exposes recall, write, advice, and maintenance operations as tools.
+
+One server process serves **one scope**. Run a separate entry per agent or user and pass a
+different set of `MARMA_MCP_*` environment variables in each host config.
+
+## Install
+
+Install the package with the `mcp` extra:
+
+```bash
+# from a release tag
+pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+
+# or from a local checkout
+pip install -e ".[mcp]"
+```
+
+This installs the `marma-mcp` entry point. You can also run the module directly with
+`python -m marma.mcp`, which is useful when the entry point is not on `PATH`.
+
+## Configure
+
+The server reads the same settings as the library (`OPENAI_API_KEY`, `MARMA_DB_PATH`,
+`MARMA_LLM_*`, `MARMA_EMBEDDING_*`) plus these scope defaults:
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `MARMA_MCP_TENANT_ID` | Tenant that owns this server's memories | `default` |
+| `MARMA_MCP_USER_ID` | Optional user id | unset |
+| `MARMA_MCP_APP_ID` | Optional app id, for example `opencode` | unset |
+| `MARMA_MCP_NAMESPACE` | Namespace within the scope | `default` |
+
+`MARMA_DB_PATH` should be an absolute path in host configs, because the host may launch
+the server from a different working directory.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `recall` | Search memory for lessons relevant to a situation. Returns a ready-to-inject `context` block plus structured hits. |
+| `list_memories` | List active memories in the configured scope. |
+| `advise` | Synthesize a recommendation from recalled lessons. |
+| `remember` | Distill a lesson from text describing something that happened. Salience filtering may skip routine text. |
+| `store_memory` | Save something the user explicitly asked to keep. Never dropped. |
+| `ingest_event` | Send a structured app event through the same pipeline. |
+| `forget` | Delete memories by id. Destructive. |
+| `consolidate` | Expire, merge near-duplicates, and decay stale memories. |
+| `prune` | Remove old expired and superseded memories. Destructive. |
+
+The server sends its workflow guidance to the host as MCP instructions: recall before
+acting, remember only durable outcomes, and use `store_memory` for explicit requests.
+
+## Host configuration
+
+### OpenCode (V2)
+
+Add the server under `mcp.servers` in `opencode.jsonc`, or use `opencode mcp add`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "marma": {
+        "type": "local",
+        "command": ["marma-mcp"],
+        "environment": {
+          "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
+          "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
+          "MARMA_MCP_TENANT_ID": "you",
+          "MARMA_MCP_APP_ID": "opencode"
+        }
+      }
+    }
+  }
+}
+```
+
+If `marma-mcp` is not on `PATH`, use the interpreter from the environment where marma is
+installed:
+
+```jsonc
+"command": ["/path/to/venv/bin/python", "-m", "marma.mcp"]
+```
+
+### Claude Desktop
+
+Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows:
+
+```json
+{
+  "mcpServers": {
+    "marma": {
+      "command": "/path/to/venv/bin/python",
+      "args": ["-m", "marma.mcp"],
+      "env": {
+        "OPENAI_API_KEY": "sk-...",
+        "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
+        "MARMA_MCP_TENANT_ID": "you",
+        "MARMA_MCP_APP_ID": "claude"
+      }
+    }
+  }
+}
+```
+
+### Cursor
+
+Add `.cursor/mcp.json` in the project or the global Cursor MCP config:
+
+```json
+{
+  "mcpServers": {
+    "marma": {
+      "command": "marma-mcp",
+      "env": {
+        "OPENAI_API_KEY": "sk-...",
+        "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
+        "MARMA_MCP_TENANT_ID": "you",
+        "MARMA_MCP_APP_ID": "cursor"
+      }
+    }
+  }
+}
+```
+
+## Operational notes
+
+- Back up the SQLite file before using `forget` or `prune`.
+- Logs are written to stderr; stdout is the MCP wire.
+- A server process holds the database open for its lifetime. Point all agents that should
+  share memories at the same absolute `MARMA_DB_PATH` with the same scope; use separate
+  paths or scopes for isolation.
+- If the API key is missing, the server exits at startup with a configuration error
+  instead of failing on the first tool call.
+
+## Development
+
+```bash
+poetry install --with dev
+poetry run pytest tests/test_mcp_server.py
+poetry run marma-mcp   # starts a stdio server; it waits for a host
+```
