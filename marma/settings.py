@@ -25,4 +25,4 @@ class MarmaSettings(BaseSettings):
     embedding_base_url: str | None = None
     embedding_dimensions: int | None = Field(default=None, gt=0)
 
-    db_path: Path = Path("marma.db")
+    db_path: Path = Path("data/marma.db")

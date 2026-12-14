@@ -3,6 +3,8 @@
 envs/*
 !envs/.env.example
 .python-version
+opencode.jsonc
+!opencode.jsonc.example
 
 # Local data and databases
 data/

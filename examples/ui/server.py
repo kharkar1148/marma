@@ -7,7 +7,7 @@ Run from the repo root:
 Then open http://127.0.0.1:5001
 
 Settings come from envs/.env (or .env at the repo root) when present, otherwise from the
-process environment. The SQLite database defaults to data/marma-ui.db; set MARMA_UI_DB to
+process environment. The SQLite database defaults to data/marma.db; set MARMA_UI_DB to
 use a different file (for example, a temporary one for smoke tests).
 """
 
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = UI_DIR / "frontend"
 ENV_FILE = next((path for path in (ROOT / "envs" / ".env", ROOT / ".env") if path.exists()), None)
-DB_PATH = Path(os.environ.get("MARMA_UI_DB") or ROOT / "data" / "marma-ui.db").expanduser()
+DB_PATH = Path(os.environ.get("MARMA_UI_DB") or ROOT / "data" / "marma.db").expanduser()
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 settings = MarmaSettings(_env_file=ENV_FILE)

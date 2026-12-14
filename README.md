@@ -35,7 +35,7 @@ Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python
 | `MARMA_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |
 | `MARMA_EMBEDDING_BASE_URL` | OpenAI-compatible endpoint for embeddings | OpenAI |
 | `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` |
-| `MARMA_DB_PATH` | SQLite database file | `marma.db` |
+| `MARMA_DB_PATH` | SQLite database file | `data/marma.db` |
 
 To create `envs/.env` from the bundled template, run `make env` and fill in
 `OPENAI_API_KEY`. Only that key is required; the models default to the values
@@ -193,7 +193,30 @@ Routine event types (`heartbeat`, `ping`, `poll`, `page_view`) are skipped witho
 
 ## Scopes
 
-Every read and write takes a `Scope(tenant_id, user_id, app_id, namespace)`. Memories are only visible to the exact scope that wrote them, so one database can serve several apps and tenants.
+Every read and write takes a `Scope(tenant_id, user_id, app_id, namespace)`. A memory is
+only visible when all four fields match the scope that wrote it, so one database can serve
+several apps, tenants, and users without mixing their memories.
+
+```python
+scope = Scope(
+    tenant_id="acme",       # top-level owner: company, team, or project (required)
+    user_id="alice",        # person inside the tenant (optional)
+    app_id="support-bot",   # application or agent (optional)
+    namespace="default",    # extra partition (optional)
+)
+```
+
+- **Tenant** is the top-level account. Required, and the usual boundary between customers
+  or projects.
+- **User** identifies a person inside that tenant. Leave it unset for tenant-wide memory.
+- **App id** separates different applications or agents in the same tenant.
+- **Namespace** is a free-form partition for anything else, such as environments.
+
+For example, `acme/alice/support-bot` cannot see `acme/bob/support-bot` (different user),
+`beta/alice/support-bot` (different tenant), or `acme/alice/marketing-bot` (different app).
+
+The MCP server maps these fields to `MARMA_MCP_TENANT_ID`, `MARMA_MCP_USER_ID`,
+`MARMA_MCP_APP_ID`, and `MARMA_MCP_NAMESPACE`; see [docs/mcp.md](docs/mcp.md).
 
 ## Lifetimes
 
@@ -210,6 +233,42 @@ deleted = await engine.prune()  # remove old expired and superseded records
 ```
 
 Both accept an optional `scope` to limit them to one scope.
+
+## MCP server
+
+Marma includes a local [Model Context Protocol](https://modelcontextprotocol.io) server, so
+agents in OpenCode, Claude Desktop, Cursor, and other MCP hosts can use memory as tools.
+Install the `mcp` extra and run `marma-mcp` (or `python -m marma.mcp`):
+
+```bash
+pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+```
+
+Point the host at an absolute `MARMA_DB_PATH` and a scope:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "marma": {
+        "type": "local",
+        "command": ["marma-mcp"],
+        "environment": {
+          "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
+          "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
+          "MARMA_MCP_TENANT_ID": "you",
+          "MARMA_MCP_APP_ID": "opencode"
+        }
+      }
+    }
+  }
+}
+```
+
+The server exposes `recall`, `list_memories`, `advise`, `remember`, `store_memory`,
+`ingest_event`, `forget`, `consolidate`, and `prune`. See
+[docs/mcp.md](docs/mcp.md) for the full tool reference and host configs for OpenCode,
+Claude Desktop, and Cursor.
 
 ## Customizing
 

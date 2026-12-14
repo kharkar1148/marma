@@ -1,0 +1,23 @@
+{
+  // Copy this file to opencode.jsonc and adjust the scope and DB path.
+  // opencode.jsonc is gitignored; this example stays in the repository.
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "marma": {
+        "type": "local",
+        "command": [
+          "/bin/zsh",
+          "-lc",
+          "set -a; source ./envs/.env || exit 1; set +a; exec poetry run python -m marma.mcp"
+        ],
+        "cwd": ".",
+        "environment": {
+          "MARMA_DB_PATH": "./data/marma.db",
+          "MARMA_MCP_TENANT_ID": "your-tenant",
+          "MARMA_MCP_APP_ID": "opencode"
+        }
+      }
+    }
+  }
+}
