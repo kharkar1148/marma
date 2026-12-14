@@ -105,12 +105,14 @@ class SQLiteStore:
         dimensions: int,
     ) -> None:
         self._dimensions = dimensions
-        sync_engine = create_sync_engine(f"sqlite:///{path}")
+        db_path = Path(path).expanduser()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        sync_engine = create_sync_engine(f"sqlite:///{db_path}")
         try:
             self._prepare(sync_engine, embedding_model, dimensions)
         finally:
             sync_engine.dispose()
-        self._engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+        self._engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
         self._sessions = async_sessionmaker(self._engine, expire_on_commit=False)
 
     @staticmethod

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from marma.errors import ConfigurationError
@@ -23,6 +25,7 @@ def test_defaults_when_no_env() -> None:
     assert settings.llm_model == "gpt-6-luna"
     assert settings.embedding_model == "text-embedding-3-small"
     assert settings.llm_api_key is None
+    assert settings.db_path == Path("data/marma.db")
 
 
 def test_marma_keys_are_read(monkeypatch: pytest.MonkeyPatch) -> None:

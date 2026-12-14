@@ -35,7 +35,7 @@ Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python
 | `MARMA_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |
 | `MARMA_EMBEDDING_BASE_URL` | OpenAI-compatible endpoint for embeddings | OpenAI |
 | `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` |
-| `MARMA_DB_PATH` | SQLite database file | `marma.db` |
+| `MARMA_DB_PATH` | SQLite database file | `data/marma.db` |
 
 To create `envs/.env` from the bundled template, run `make env` and fill in
 `OPENAI_API_KEY`. Only that key is required; the models default to the values

@@ -33,6 +33,15 @@ def open_store(path: Path, *, model: str = "m1", dimensions: int = 2) -> SQLiteS
     return SQLiteStore(path, embedding_model=model, dimensions=dimensions)
 
 
+async def test_creates_missing_parent_directory(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "data" / "marma.db"
+    store = open_store(path)
+    try:
+        assert path.exists()
+    finally:
+        await store.close()
+
+
 async def test_data_survives_reopen(tmp_path: Path) -> None:
     path = tmp_path / "marma.db"
     store = open_store(path)

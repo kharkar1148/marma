@@ -19,7 +19,7 @@ Other commands: `list` shows the stored memories, `forget` deletes them (use
 the same path also replaces the previous copy automatically).
 
 Settings come from envs/.env (or .env at the repo root) when present, otherwise from the
-process environment. The database defaults to MARMA_DB_PATH (marma.db); pass --db to
+process environment. The database defaults to MARMA_DB_PATH (data/marma.db); pass --db to
 isolate document experiments in their own file.
 """
 
@@ -200,7 +200,7 @@ def _add_common_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--db",
         default=None,
-        help="SQLite file to use (default: MARMA_DB_PATH, or marma.db)",
+        help="SQLite file to use (default: MARMA_DB_PATH, or data/marma.db)",
     )
     parser.add_argument(
         "--tenant", default="docs", help="scope tenant_id (default: docs)"

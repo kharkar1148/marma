@@ -40,7 +40,7 @@ Set these environment variables in your deployment (secrets manager, container e
 | `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
 | `MARMA_EMBEDDING_DIMENSIONS` | No | Set this when using a model that returns other than 1536 dimensions |
 | `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |
-| `MARMA_DB_PATH` | No | Default `marma.db` in the working directory. Set an absolute path in production |
+| `MARMA_DB_PATH` | No | Default `data/marma.db` under the working directory. Set an absolute path in production |
 
 **Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
 

@@ -34,8 +34,9 @@ The server reads the same settings as the library (`OPENAI_API_KEY`, `MARMA_DB_P
 | `MARMA_MCP_APP_ID` | Optional app id, for example `opencode` | unset |
 | `MARMA_MCP_NAMESPACE` | Namespace within the scope | `default` |
 
-`MARMA_DB_PATH` should be an absolute path in host configs, because the host may launch
-the server from a different working directory.
+`MARMA_DB_PATH` defaults to `data/marma.db` under the server's working directory. Use an
+absolute path in host configs, because the host may launch the server from a different
+working directory.
 
 ## Tools
 

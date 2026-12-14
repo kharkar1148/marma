@@ -13,7 +13,7 @@
         ],
         "cwd": ".",
         "environment": {
-          "MARMA_DB_PATH": "./marma.db",
+          "MARMA_DB_PATH": "./data/marma.db",
           "MARMA_MCP_TENANT_ID": "your-tenant",
           "MARMA_MCP_APP_ID": "opencode"
         }
