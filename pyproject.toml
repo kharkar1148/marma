@@ -18,6 +18,7 @@ dependencies = [
 mcp = ["mcp>=2.3,<3"]
 
 [project.scripts]
+marma = "marma.cli:main"
 marma-mcp = "marma.mcp.server:main"
 
 [tool.poetry]
