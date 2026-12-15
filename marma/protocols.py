@@ -1,9 +1,16 @@
 from collections.abc import Collection, Mapping, Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from marma.models import MemoryStatus, Scope, WisdomRecord
+from marma.models import (
+    DocumentChunk,
+    DocumentVersion,
+    MemoryEvidence,
+    MemoryStatus,
+    Scope,
+    WisdomRecord,
+)
 
 
 class MemoryStore(Protocol):
@@ -42,6 +49,41 @@ class MemoryStore(Protocol):
         *,
         abstraction_level: int | None = None,
     ) -> list[tuple[WisdomRecord, float]]: ...
+
+
+@runtime_checkable
+class DocumentStore(Protocol):
+    async def add_document(
+        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+    ) -> None: ...
+
+    async def get_document(self, document_id: str) -> DocumentVersion | None: ...
+
+    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None: ...
+
+    async def find_document_by_hash(
+        self, scope: Scope, document_key: str, content_hash: str
+    ) -> DocumentVersion | None: ...
+
+    async def list_documents(self, scope: Scope) -> list[DocumentVersion]: ...
+
+    async def list_chunks(self, document_id: str) -> list[DocumentChunk]: ...
+
+    async def get_chunk(self, chunk_id: str) -> DocumentChunk | None: ...
+
+    async def memories_from_document(self, document_id: str) -> list[WisdomRecord]: ...
+
+    async def attach_evidence(self, evidence: MemoryEvidence) -> None: ...
+
+    async def list_evidence(
+        self, memory_ids: Sequence[str], *, active_only: bool = True
+    ) -> list[MemoryEvidence]: ...
+
+    async def withdraw_document_evidence(self, document_id: str) -> list[str]: ...
+
+    async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]: ...
+
+    async def delete_document(self, document_id: str) -> None: ...
 
 
 class LLMProvider(Protocol):

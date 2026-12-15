@@ -3,6 +3,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel
 
+from marma.documents import CompiledProcedures
 from marma.models import ExplicitMemory
 from marma.reconciliation import ExtractionResult, ReconciliationPlan
 from marma.synthesis import Recommendation
@@ -16,6 +17,8 @@ class FakeLLM:
         plan: ReconciliationPlan | None = None,
         recommendation: Recommendation | None = None,
         explicit: ExplicitMemory | None = None,
+        compiled: CompiledProcedures | None = None,
+        responses: Mapping[type[BaseModel], BaseModel] | None = None,
     ) -> None:
         self._responses: dict[type[BaseModel], BaseModel] = {}
         if candidates is not None:
@@ -26,6 +29,10 @@ class FakeLLM:
             self._responses[ReconciliationPlan] = plan
         if recommendation is not None:
             self._responses[Recommendation] = recommendation
+        if compiled is not None:
+            self._responses[CompiledProcedures] = compiled
+        if responses is not None:
+            self._responses.update(responses)
         self.calls: list[type[BaseModel]] = []
         self.messages: list[Sequence[Mapping[str, str]]] = []
 

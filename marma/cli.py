@@ -10,8 +10,10 @@ import argparse
 import asyncio
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,7 +24,7 @@ from marma.engine import MarmaEngine
 from marma.errors import ConfigurationError, MarmaError
 from marma.factory import create_engine
 from marma.formatting import format_recall
-from marma.models import Scope
+from marma.models import DocumentKind, Scope
 from marma.protocols import EmbeddingProvider
 from marma.providers import build_embedding_provider
 from marma.providers.openai import DEFAULT_EMBEDDING_DIMENSIONS
@@ -229,6 +231,162 @@ async def cmd_recall(args: argparse.Namespace) -> int:
     return 0
 
 
+def _admin_engine(db: Path) -> MarmaEngine:
+    """Open the local store for commands that never call an LLM or embedder."""
+    settings = MarmaSettings()
+    model = settings.embedding_model
+    dimensions = settings.embedding_dimensions or DEFAULT_EMBEDDING_DIMENSIONS
+    if db.exists():
+        try:
+            connection = sqlite3.connect(db)
+            try:
+                rows = dict(connection.execute("SELECT key, value FROM meta").fetchall())
+            finally:
+                connection.close()
+            model = rows.get("embedding_model", model)
+            dimensions = int(rows.get("dimensions", dimensions))
+        except (sqlite3.Error, ValueError):
+            pass
+    store = SQLiteStore(db, embedding_model=model, dimensions=dimensions)
+    return MarmaEngine(
+        store=store,
+        llm=_UnusedLLM(),
+        embedder=HashingEmbedder(dimensions),
+    )
+
+
+def _document_files(raw_inputs: Sequence[str]) -> list[tuple[Path, str]]:
+    files: list[tuple[Path, str]] = []
+    allowed_suffixes = {".md", ".markdown", ".txt"}
+    for raw in raw_inputs:
+        path = Path(raw).expanduser()
+        if path.is_dir():
+            for candidate in sorted(path.rglob("*")):
+                if not candidate.is_file():
+                    continue
+                if candidate.suffix.lower() not in allowed_suffixes:
+                    continue
+                relative = candidate.relative_to(path).with_suffix("").as_posix()
+                files.append((candidate, relative.replace("/", "-")))
+        elif path.is_file():
+            if path.suffix.lower() not in allowed_suffixes:
+                raise ConfigurationError(
+                    f"Unsupported document type {path.suffix!r}; only .md and .txt are supported."
+                )
+            files.append((path, path.stem))
+        else:
+            raise ConfigurationError(f"Document path not found: {raw}")
+    if not files:
+        raise ConfigurationError("No markdown or text files found.")
+    return files
+
+
+async def cmd_docs_add(args: argparse.Namespace) -> int:
+    files = _document_files(args.paths)
+    if len(files) > 1 and (args.title or args.key):
+        raise ConfigurationError("--title and --key can only be used with a single document.")
+    db = _resolve_db(args.db)
+    engine = create_engine(db_path=db)
+    scope = _scope_from_args(args)
+    effective_at = (
+        datetime.fromisoformat(args.effective_at) if args.effective_at else None
+    )
+    kind = DocumentKind(args.kind)
+    try:
+        for path, default_key in files:
+            text = path.read_text(encoding="utf-8")
+            title = args.title if args.title else path.stem.replace("-", " ").replace("_", " ")
+            key = args.key or default_key
+            result = await engine.ingest_document(
+                scope,
+                title=title,
+                text=text,
+                document_key=key,
+                kind=kind,
+                source_uri=str(path),
+                effective_at=effective_at,
+            )
+            print(
+                f"{path}: {result.status} {result.document_key} "
+                f"v{result.version} ({result.document_id}) "
+                f"created={len(result.created)} updated={len(result.updated)} "
+                f"superseded={len(result.superseded)} retired={len(result.retired)} "
+                f"unchanged={len(result.unchanged)}"
+            )
+    finally:
+        await engine.close()
+    return 0
+
+
+async def cmd_docs_list(args: argparse.Namespace) -> int:
+    db = _resolve_db(args.db)
+    engine = _admin_engine(db)
+    try:
+        documents = await engine.list_documents(_scope_from_args(args))
+    finally:
+        await engine.close()
+    if not documents:
+        print("No documents.")
+        return 0
+    for document in documents:
+        print(
+            f"{document.document_key}\tv{document.version}\t{document.kind.value}\t"
+            f"{document.title}\t{rules_label(document.rule_count)}\t{document.document_id}"
+        )
+    return 0
+
+
+def rules_label(count: int) -> str:
+    return f"{count} rule" if count == 1 else f"{count} rules"
+
+
+async def cmd_docs_show(args: argparse.Namespace) -> int:
+    db = _resolve_db(args.db)
+    engine = _admin_engine(db)
+    scope = _scope_from_args(args)
+    try:
+        document = await engine.get_document(scope, args.document_id)
+        if document is None:
+            print(f"Document not found: {args.document_id}", file=sys.stderr)
+            return 1
+        chunks = await engine.list_document_chunks(scope, document.id)
+        memories = await engine.list_document_memories(scope, document.id)
+        print(
+            f"{document.title} [{document.kind.value}] "
+            f"{document.document_key} v{document.version} ({document.id})"
+        )
+        print(f"  ingested_at: {document.ingested_at.isoformat()}")
+        if document.effective_at is not None:
+            print(f"  effective_at: {document.effective_at.isoformat()}")
+        if document.source_uri:
+            print(f"  source_uri: {document.source_uri}")
+        print(f"  chunks: {len(chunks)}")
+        print(f"  rules: {len(memories)}")
+        for record in memories:
+            print(
+                f"  - [{record.status.value}] {record.id} "
+                f"({record.rule_key or 'no rule_key'}): "
+                f"When {record.trigger_condition}: {record.lesson}"
+            )
+    finally:
+        await engine.close()
+    return 0
+
+
+async def cmd_docs_remove(args: argparse.Namespace) -> int:
+    db = _resolve_db(args.db)
+    engine = _admin_engine(db)
+    try:
+        result = await engine.forget_document(_scope_from_args(args), args.document_id)
+    finally:
+        await engine.close()
+    print(
+        f"Removed {result.document_id}: deleted {result.memories_deleted} "
+        f"document-only memories, removed {result.evidence_removed} evidence links."
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="marma",
@@ -272,6 +430,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_scope_args(recall_parser)
     recall_parser.set_defaults(func=cmd_recall)
+
+    docs_parser = subparsers.add_parser(
+        "docs", help="Manage versioned document sources and their procedures"
+    )
+    docs_subparsers = docs_parser.add_subparsers(dest="docs_command", required=True)
+
+    add_parser = docs_subparsers.add_parser("add", help="Ingest a file or folder as a document")
+    add_parser.add_argument("paths", nargs="+", help="markdown/text files or folders to ingest")
+    add_parser.add_argument("--db", help="database path")
+    add_parser.add_argument("--title", help="document title (single document only)")
+    add_parser.add_argument(
+        "--key", help="stable document key for versioning (single document only)"
+    )
+    add_parser.add_argument(
+        "--kind",
+        choices=tuple(kind.value for kind in DocumentKind),
+        default=DocumentKind.SOP.value,
+        help="document kind (default: sop)",
+    )
+    add_parser.add_argument("--effective-at", help="ISO-8601 effective date for this version")
+    _add_scope_args(add_parser)
+    add_parser.set_defaults(func=cmd_docs_add)
+
+    list_parser = docs_subparsers.add_parser("list", help="List documents and latest versions")
+    list_parser.add_argument("--db", help="database path")
+    _add_scope_args(list_parser)
+    list_parser.set_defaults(func=cmd_docs_list)
+
+    show_parser = docs_subparsers.add_parser("show", help="Show a document and its current rules")
+    show_parser.add_argument("document_id", help="document version id")
+    show_parser.add_argument("--db", help="database path")
+    _add_scope_args(show_parser)
+    show_parser.set_defaults(func=cmd_docs_show)
+
+    remove_parser = docs_subparsers.add_parser(
+        "remove", help="Withdraw a document and delete rules supported only by it"
+    )
+    remove_parser.add_argument("document_id", help="document version id")
+    remove_parser.add_argument("--db", help="database path")
+    _add_scope_args(remove_parser)
+    remove_parser.set_defaults(func=cmd_docs_remove)
     return parser
 
 

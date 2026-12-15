@@ -15,5 +15,10 @@ final_accuracy = 0.85
 f1 = 0.75
 forbidden_rate = 0.0
 
+[thresholds.documents]
+step_accuracy = 0.9
+query_accuracy = 0.9
+citation_accuracy = 0.9
+
 [thresholds.advice]
 citation_recall = 0.80

@@ -1,11 +1,16 @@
+from marma.documents import DocumentForgetResult, DocumentIngestResult, DocumentSummary
 from marma.engine import IngestResult, MarmaEngine
 from marma.errors import ConfigurationError, MarmaError
 from marma.factory import create_engine
 from marma.formatting import format_recall
 from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
+    DocumentChunk,
+    DocumentKind,
+    DocumentVersion,
     EventPayload,
     Horizon,
+    MemoryEvidence,
     MemoryStatus,
     RecallHit,
     Scope,
@@ -21,6 +26,12 @@ from marma.synthesis import Recommendation
 __all__ = [
     "ConfigurationError",
     "ConsolidationReport",
+    "DocumentChunk",
+    "DocumentForgetResult",
+    "DocumentIngestResult",
+    "DocumentKind",
+    "DocumentSummary",
+    "DocumentVersion",
     "EventPayload",
     "Horizon",
     "IngestResult",
@@ -28,6 +39,7 @@ __all__ = [
     "MarmaEngine",
     "MarmaError",
     "MarmaSettings",
+    "MemoryEvidence",
     "MemoryStatus",
     "RankingConfig",
     "RankingWeights",

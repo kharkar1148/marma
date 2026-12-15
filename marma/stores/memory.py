@@ -1,9 +1,17 @@
 import re
 from collections.abc import Collection, Sequence
+from datetime import UTC, datetime
 
 import numpy as np
 
-from marma.models import MemoryStatus, Scope, WisdomRecord
+from marma.models import (
+    DocumentChunk,
+    DocumentVersion,
+    MemoryEvidence,
+    MemoryStatus,
+    Scope,
+    WisdomRecord,
+)
 from marma.vectors import cosine_similarities
 
 _TOKEN_PATTERN = re.compile(r"\w+")
@@ -17,6 +25,9 @@ class InMemoryStore:
     def __init__(self) -> None:
         self._records: dict[str, WisdomRecord] = {}
         self._embeddings: dict[str, np.ndarray] = {}
+        self._documents: dict[str, DocumentVersion] = {}
+        self._chunks: dict[str, DocumentChunk] = {}
+        self._evidence: dict[str, MemoryEvidence] = {}
 
     async def close(self) -> None:
         return None
@@ -48,6 +59,9 @@ class InMemoryStore:
         for record_id in record_ids:
             self._records.pop(record_id, None)
             self._embeddings.pop(record_id, None)
+        for evidence_id, evidence in list(self._evidence.items()):
+            if evidence.memory_id in deleted:
+                self._evidence.pop(evidence_id, None)
 
     async def scan(
         self, scope: Scope | None, statuses: Collection[MemoryStatus]
@@ -101,3 +115,117 @@ class InMemoryStore:
                 scored.append((record, len(overlap) / len(query_tokens)))
         scored.sort(key=lambda pair: pair[1], reverse=True)
         return scored[:limit]
+
+    async def add_document(
+        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+    ) -> None:
+        self._documents[document.id] = document
+        for chunk in chunks:
+            self._chunks[chunk.id] = chunk
+
+    async def get_document(self, document_id: str) -> DocumentVersion | None:
+        return self._documents.get(document_id)
+
+    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None:
+        matches = [
+            doc
+            for doc in self._documents.values()
+            if doc.scope == scope and doc.document_key == document_key
+        ]
+        return max(matches, key=lambda doc: doc.version) if matches else None
+
+    async def find_document_by_hash(
+        self, scope: Scope, document_key: str, content_hash: str
+    ) -> DocumentVersion | None:
+        for doc in self._documents.values():
+            if (
+                doc.scope == scope
+                and doc.document_key == document_key
+                and doc.content_hash == content_hash
+            ):
+                return doc
+        return None
+
+    async def list_documents(self, scope: Scope) -> list[DocumentVersion]:
+        return sorted(
+            (doc for doc in self._documents.values() if doc.scope == scope),
+            key=lambda doc: (doc.document_key, doc.version),
+        )
+
+    async def list_chunks(self, document_id: str) -> list[DocumentChunk]:
+        return sorted(
+            (chunk for chunk in self._chunks.values() if chunk.document_id == document_id),
+            key=lambda chunk: chunk.ordinal,
+        )
+
+    async def get_chunk(self, chunk_id: str) -> DocumentChunk | None:
+        return self._chunks.get(chunk_id)
+
+    async def memories_from_document(self, document_id: str) -> list[WisdomRecord]:
+        memory_ids = {
+            evidence.memory_id
+            for evidence in self._evidence.values()
+            if evidence.active
+            and evidence.origin_kind == "document"
+            and evidence.document_id == document_id
+        }
+        return [
+            self._records[memory_id]
+            for memory_id in sorted(memory_ids)
+            if memory_id in self._records
+        ]
+
+    async def attach_evidence(self, evidence: MemoryEvidence) -> None:
+        for existing in self._evidence.values():
+            if (
+                existing.memory_id == evidence.memory_id
+                and existing.origin_kind == evidence.origin_kind
+                and existing.source_id == evidence.source_id
+                and existing.chunk_id == evidence.chunk_id
+            ):
+                if not existing.active:
+                    self._evidence[existing.id] = existing.model_copy(
+                        update={"active": True, "withdrawn_at": None}
+                    )
+                return
+        self._evidence[evidence.id] = evidence
+
+    async def list_evidence(
+        self, memory_ids: Sequence[str], *, active_only: bool = True
+    ) -> list[MemoryEvidence]:
+        wanted = set(memory_ids)
+        return sorted(
+            (
+                evidence
+                for evidence in self._evidence.values()
+                if evidence.memory_id in wanted and (evidence.active or not active_only)
+            ),
+            key=lambda evidence: (evidence.created_at, evidence.id),
+        )
+
+    async def withdraw_document_evidence(self, document_id: str) -> list[str]:
+        now = datetime.now(UTC)
+        affected: set[str] = set()
+        for evidence_id, evidence in list(self._evidence.items()):
+            if evidence.document_id == document_id and evidence.active:
+                affected.add(evidence.memory_id)
+                self._evidence[evidence_id] = evidence.model_copy(
+                    update={"active": False, "withdrawn_at": now}
+                )
+        return sorted(affected)
+
+    async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]:
+        affected: set[str] = set()
+        removed = 0
+        for evidence_id, evidence in list(self._evidence.items()):
+            if evidence.document_id == document_id:
+                affected.add(evidence.memory_id)
+                self._evidence.pop(evidence_id, None)
+                removed += 1
+        return sorted(affected), removed
+
+    async def delete_document(self, document_id: str) -> None:
+        self._documents.pop(document_id, None)
+        for chunk_id, chunk in list(self._chunks.items()):
+            if chunk.document_id == document_id:
+                self._chunks.pop(chunk_id, None)

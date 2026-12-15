@@ -1,8 +1,8 @@
 from collections.abc import Sequence
 from typing import Literal
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
-from marma.models import RecallHit
+from marma.models import MemoryEvidence, RecallHit
 
 
 def format_recall(
@@ -17,6 +17,10 @@ def format_recall(
     return _xml(hits)
 
 
+def _document_evidence(evidence: Sequence[MemoryEvidence]) -> list[MemoryEvidence]:
+    return [item for item in evidence if item.origin_kind == "document" and item.active]
+
+
 def _xml(hits: Sequence[RecallHit]) -> str:
     lines = ["<memories>"]
     for hit in hits:
@@ -27,6 +31,18 @@ def _xml(hits: Sequence[RecallHit]) -> str:
         )
         lines.append(f"    <trigger>{escape(record.trigger_condition)}</trigger>")
         lines.append(f"    <lesson>{escape(record.lesson)}</lesson>")
+        for evidence in _document_evidence(hit.evidence):
+            attributes = [
+                f"document={quoteattr(evidence.document_title or evidence.document_id or '')}"
+            ]
+            if evidence.section:
+                attributes.append(f"section={quoteattr(evidence.section)}")
+            attributes.append(f"version=\"{evidence.document_version or 0}\"")
+            attributes.append(f"document_id={quoteattr(evidence.document_id or '')}")
+            if evidence.chunk_id:
+                attributes.append(f"chunk_id={quoteattr(evidence.chunk_id)}")
+            quote = evidence.quote or ""
+            lines.append(f"    <source {' '.join(attributes)}>{escape(quote)}</source>")
         lines.append("  </memory>")
     lines.append("</memories>")
     return "\n".join(lines)
@@ -36,5 +52,14 @@ def _markdown(hits: Sequence[RecallHit]) -> str:
     lines = ["## Relevant lessons"]
     for hit in hits:
         record = hit.record
-        lines.append(f"- When {record.trigger_condition}: {record.lesson}")
+        line = f"- When {record.trigger_condition}: {record.lesson}"
+        citations: list[str] = []
+        for evidence in _document_evidence(hit.evidence):
+            title = evidence.document_title or evidence.document_id or "source"
+            version = evidence.document_version or 0
+            location = f" §{evidence.section}" if evidence.section else ""
+            citations.append(f"{title}{location} (v{version})")
+        if citations:
+            line += f" — *{'; '.join(citations)}*"
+        lines.append(line)
     return "\n".join(lines)

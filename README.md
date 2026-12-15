@@ -76,6 +76,46 @@ default. Pass `generalize=True` to let the same enrichment call also propose a b
 generic rule; Marma reconciles that rule separately at the same scope and links it to the
 specific memory that supports it.
 
+### Document-backed procedures (experimental)
+
+Drop an SOP, policy, contract, or note into marma to maintain cited procedures that stay
+current as the document changes. Documents are versioned by `document_key`: re-ingesting
+changed content creates a new version, supersedes rules whose wording or thresholds changed,
+and retires rules that disappeared. Manual and event memories are left untouched. Document
+support is additive and currently accepts `.md`/`.txt` text (no PDF/OCR yet).
+
+```bash
+marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
+marma docs list
+marma docs show <document_id>
+marma docs remove <document_id>
+```
+
+```python
+# inside an async function, with engine = create_engine()
+from marma import DocumentKind, Scope, format_recall
+
+scope = Scope(tenant_id="acme", app_id="support-bot")
+result = await engine.ingest_document(
+    scope,
+    title="Refund Policy",
+    text="## Refunds\nRefunds over $500 require manager approval.",
+    document_key="refund-policy",
+    kind=DocumentKind.POLICY,
+)
+hits = await engine.recall(scope, "customer wants a refund")
+print(format_recall(hits))  # includes <source ...> citations with quote/section/version
+```
+
+Recall hits carry active `evidence` links; agents can read cited passages with
+`read_source(document_id, chunk_id)` or inspect `list_documents()` over MCP. The MCP tool
+`ingest_document(title, text, ...)` accepts text only; file/folder ingestion and
+`forget_document` stay CLI/admin-only.
+
+The local demo console (`make run-ui`) also includes a **Documents** tab for uploading
+`.md`/`.txt` files or pasting text, inspecting current and retired rules, and asking
+citation-backed questions over uploaded documents.
+
 ## Using marma in your app
 
 Create the engine once per process, and set `OPENAI_API_KEY` in the environment before the app starts.

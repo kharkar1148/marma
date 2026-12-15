@@ -1,7 +1,7 @@
 import json
 import re
 from collections.abc import Collection, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -13,14 +13,24 @@ from sqlalchemy.orm import Session
 
 from marma.errors import ConfigurationError, MarmaError
 from marma.models import (
+    DocumentChunk,
+    DocumentKind,
+    DocumentVersion,
     Horizon,
+    MemoryEvidence,
     MemoryLink,
     MemoryStatus,
     Scope,
     WisdomRecord,
 )
 from marma.stores.migrations.runner import upgrade_schema
-from marma.stores.orm import MemoryRow, MetaRow
+from marma.stores.orm import (
+    DocumentChunkRow,
+    DocumentRow,
+    MemoryEvidenceRow,
+    MemoryRow,
+    MetaRow,
+)
 from marma.vectors import cosine_similarities
 
 _TOKEN_PATTERN = re.compile(r"\w+")
@@ -64,7 +74,74 @@ def _record_values(record: WisdomRecord) -> dict[str, Any]:
         "expires_at": _fmt(record.expires_at),
         "abstraction_level": record.abstraction_level,
         "links": json.dumps([link.model_dump(mode="json") for link in record.links]),
+        "rule_key": record.rule_key,
+        "retirement_reason": record.retirement_reason,
     }
+
+
+def _document_scope_filters(scope: Scope) -> tuple[Any, ...]:
+    return (
+        DocumentRow.tenant_id == scope.tenant_id,
+        DocumentRow.namespace == scope.namespace,
+        DocumentRow.app_id.is_(None)
+        if scope.app_id is None
+        else DocumentRow.app_id == scope.app_id,
+        DocumentRow.user_id.is_(None)
+        if scope.user_id is None
+        else DocumentRow.user_id == scope.user_id,
+    )
+
+
+def _row_to_document(row: DocumentRow) -> DocumentVersion:
+    return DocumentVersion(
+        id=row.id,
+        scope=Scope(
+            tenant_id=row.tenant_id,
+            user_id=row.user_id,
+            app_id=row.app_id,
+            namespace=row.namespace,
+        ),
+        document_key=row.document_key,
+        title=row.title,
+        kind=DocumentKind(row.kind),
+        version=row.version,
+        content_hash=row.content_hash,
+        source_uri=row.source_uri,
+        effective_at=_parse(row.effective_at),
+        ingested_at=datetime.fromisoformat(row.ingested_at),
+    )
+
+
+def _row_to_chunk(row: DocumentChunkRow) -> DocumentChunk:
+    return DocumentChunk(
+        id=row.id,
+        document_id=row.document_id,
+        ordinal=row.ordinal,
+        text=row.text,
+        section=row.section,
+        page=row.page,
+    )
+
+
+def _row_to_evidence(row: MemoryEvidenceRow) -> MemoryEvidence:
+    return MemoryEvidence(
+        id=row.id,
+        memory_id=row.memory_id,
+        origin_kind=cast(
+            Literal["manual", "event", "experience", "document", "legacy"], row.origin_kind
+        ),
+        source_id=row.source_id,
+        document_id=row.document_id,
+        chunk_id=row.chunk_id,
+        quote=row.quote,
+        section=row.section,
+        page=row.page,
+        document_title=row.document_title,
+        document_version=row.document_version,
+        active=row.active,
+        created_at=datetime.fromisoformat(row.created_at),
+        withdrawn_at=_parse(row.withdrawn_at),
+    )
 
 
 def _row_to_record(row: MemoryRow) -> WisdomRecord:
@@ -89,6 +166,8 @@ def _row_to_record(row: MemoryRow) -> WisdomRecord:
         expires_at=_parse(row.expires_at),
         abstraction_level=cast(Literal[0, 1], row.abstraction_level),
         links=[MemoryLink.model_validate(link) for link in json.loads(row.links or "[]")],
+        rule_key=row.rule_key,
+        retirement_reason=row.retirement_reason,
     )
 
 
@@ -197,6 +276,9 @@ class SQLiteStore:
                     row.links = json.dumps(filtered)
             await session.execute(delete(MemoryRow).where(MemoryRow.id.in_(ids)))
             await session.execute(
+                delete(MemoryEvidenceRow).where(MemoryEvidenceRow.memory_id.in_(ids))
+            )
+            await session.execute(
                 text("DELETE FROM memories_fts WHERE id IN :ids").bindparams(
                     bindparam("ids", expanding=True)
                 ),
@@ -290,3 +372,192 @@ class SQLiteStore:
             for row in ranked_ids
             if row.id in by_id
         ]
+
+    async def add_document(
+        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+    ) -> None:
+        scope = document.scope
+        async with self._sessions.begin() as session:
+            session.add(
+                DocumentRow(
+                    id=document.id,
+                    tenant_id=scope.tenant_id,
+                    user_id=scope.user_id,
+                    app_id=scope.app_id,
+                    namespace=scope.namespace,
+                    document_key=document.document_key,
+                    title=document.title,
+                    kind=document.kind.value,
+                    version=document.version,
+                    content_hash=document.content_hash,
+                    source_uri=document.source_uri,
+                    effective_at=_fmt(document.effective_at),
+                    ingested_at=_fmt(document.ingested_at) or "",
+                )
+            )
+            await session.flush()
+            for chunk in chunks:
+                session.add(
+                    DocumentChunkRow(
+                        id=chunk.id,
+                        document_id=document.id,
+                        ordinal=chunk.ordinal,
+                        section=chunk.section,
+                        page=chunk.page,
+                        text=chunk.text,
+                    )
+                )
+
+    async def get_document(self, document_id: str) -> DocumentVersion | None:
+        async with self._sessions() as session:
+            row = await session.get(DocumentRow, document_id)
+            return _row_to_document(row) if row is not None else None
+
+    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None:
+        statement = (
+            select(DocumentRow)
+            .where(DocumentRow.document_key == document_key, *_document_scope_filters(scope))
+            .order_by(DocumentRow.version.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            row = await session.scalar(statement)
+            return _row_to_document(row) if row is not None else None
+
+    async def find_document_by_hash(
+        self, scope: Scope, document_key: str, content_hash: str
+    ) -> DocumentVersion | None:
+        statement = (
+            select(DocumentRow)
+            .where(
+                DocumentRow.document_key == document_key,
+                DocumentRow.content_hash == content_hash,
+                *_document_scope_filters(scope),
+            )
+            .order_by(DocumentRow.version.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            row = await session.scalar(statement)
+            return _row_to_document(row) if row is not None else None
+
+    async def list_documents(self, scope: Scope) -> list[DocumentVersion]:
+        statement = (
+            select(DocumentRow)
+            .where(*_document_scope_filters(scope))
+            .order_by(DocumentRow.document_key, DocumentRow.version)
+        )
+        async with self._sessions() as session:
+            rows = (await session.scalars(statement)).all()
+            return [_row_to_document(row) for row in rows]
+
+    async def list_chunks(self, document_id: str) -> list[DocumentChunk]:
+        statement = (
+            select(DocumentChunkRow)
+            .where(DocumentChunkRow.document_id == document_id)
+            .order_by(DocumentChunkRow.ordinal)
+        )
+        async with self._sessions() as session:
+            rows = (await session.scalars(statement)).all()
+            return [_row_to_chunk(row) for row in rows]
+
+    async def get_chunk(self, chunk_id: str) -> DocumentChunk | None:
+        async with self._sessions() as session:
+            row = await session.get(DocumentChunkRow, chunk_id)
+            return _row_to_chunk(row) if row is not None else None
+
+    async def memories_from_document(self, document_id: str) -> list[WisdomRecord]:
+        evidence_statement = select(MemoryEvidenceRow.memory_id).where(
+            MemoryEvidenceRow.document_id == document_id,
+            MemoryEvidenceRow.origin_kind == "document",
+            MemoryEvidenceRow.active.is_(True),
+        )
+        async with self._sessions() as session:
+            memory_ids = sorted(set((await session.scalars(evidence_statement)).all()))
+            if not memory_ids:
+                return []
+            rows = (
+                await session.scalars(select(MemoryRow).where(MemoryRow.id.in_(memory_ids)))
+            ).all()
+            return [_row_to_record(row) for row in rows]
+
+    async def attach_evidence(self, evidence: MemoryEvidence) -> None:
+        statement = select(MemoryEvidenceRow).where(
+            MemoryEvidenceRow.memory_id == evidence.memory_id,
+            MemoryEvidenceRow.origin_kind == evidence.origin_kind,
+            MemoryEvidenceRow.source_id == evidence.source_id,
+            MemoryEvidenceRow.chunk_id.is_(None)
+            if evidence.chunk_id is None
+            else MemoryEvidenceRow.chunk_id == evidence.chunk_id,
+        )
+        async with self._sessions.begin() as session:
+            existing = await session.scalar(statement)
+            if existing is not None:
+                if not existing.active:
+                    existing.active = True
+                    existing.withdrawn_at = None
+                return
+            session.add(
+                MemoryEvidenceRow(
+                    id=evidence.id,
+                    memory_id=evidence.memory_id,
+                    origin_kind=evidence.origin_kind,
+                    source_id=evidence.source_id,
+                    document_id=evidence.document_id,
+                    chunk_id=evidence.chunk_id,
+                    quote=evidence.quote,
+                    section=evidence.section,
+                    page=evidence.page,
+                    document_title=evidence.document_title,
+                    document_version=evidence.document_version,
+                    active=evidence.active,
+                    created_at=_fmt(evidence.created_at) or "",
+                    withdrawn_at=_fmt(evidence.withdrawn_at),
+                )
+            )
+
+    async def list_evidence(
+        self, memory_ids: Sequence[str], *, active_only: bool = True
+    ) -> list[MemoryEvidence]:
+        if not memory_ids:
+            return []
+        statement = select(MemoryEvidenceRow).where(
+            MemoryEvidenceRow.memory_id.in_(list(memory_ids))
+        )
+        if active_only:
+            statement = statement.where(MemoryEvidenceRow.active.is_(True))
+        statement = statement.order_by(MemoryEvidenceRow.created_at, MemoryEvidenceRow.id)
+        async with self._sessions() as session:
+            rows = (await session.scalars(statement)).all()
+            return [_row_to_evidence(row) for row in rows]
+
+    async def withdraw_document_evidence(self, document_id: str) -> list[str]:
+        now = datetime.now(UTC).isoformat()
+        statement = select(MemoryEvidenceRow).where(
+            MemoryEvidenceRow.document_id == document_id,
+            MemoryEvidenceRow.active.is_(True),
+        )
+        async with self._sessions.begin() as session:
+            rows = (await session.scalars(statement)).all()
+            affected = sorted({row.memory_id for row in rows})
+            for row in rows:
+                row.active = False
+                row.withdrawn_at = now
+            return affected
+
+    async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]:
+        statement = select(MemoryEvidenceRow).where(MemoryEvidenceRow.document_id == document_id)
+        async with self._sessions.begin() as session:
+            rows = (await session.scalars(statement)).all()
+            affected = sorted({row.memory_id for row in rows})
+            await session.execute(
+                delete(MemoryEvidenceRow).where(MemoryEvidenceRow.document_id == document_id)
+            )
+            return affected, len(rows)
+
+    async def delete_document(self, document_id: str) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                delete(DocumentChunkRow).where(DocumentChunkRow.document_id == document_id)
+            )
+            await session.execute(delete(DocumentRow).where(DocumentRow.id == document_id))

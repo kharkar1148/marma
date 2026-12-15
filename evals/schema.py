@@ -93,6 +93,34 @@ class AdviceCase(BaseScenario):
     expect_none: bool = False
 
 
+class DocumentStep(BaseModel):
+    title: str
+    text: str
+    document_key: str
+    kind: str = "sop"
+    expect_status: Literal["ingested", "unchanged", "empty"]
+    expect_version: int
+    expect_created: list[str] = Field(default_factory=list)
+    expect_unchanged: list[str] = Field(default_factory=list)
+    expect_superseded: list[str] = Field(default_factory=list)
+    expect_retired: list[str] = Field(default_factory=list)
+
+
+class DocumentQuery(BaseModel):
+    query: str
+    limit: int = 5
+    expect_lesson_contains: list[str] = Field(default_factory=list)
+    forbid_lesson_contains: list[str] = Field(default_factory=list)
+    expect_source_version: int | None = None
+    expect_source_title: str | None = None
+    expect_empty: bool = False
+
+
+class DocumentCase(BaseScenario):
+    steps: list[DocumentStep] = Field(default_factory=list)
+    queries: list[DocumentQuery] = Field(default_factory=list)
+
+
 class CaseResult(BaseModel):
     suite: str
     case_id: str

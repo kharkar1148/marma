@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from marma.formatting import format_recall
-from marma.models import Horizon, RecallHit, Scope, WisdomRecord
+from marma.models import Horizon, MemoryEvidence, RecallHit, Scope, WisdomRecord
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -50,3 +50,61 @@ def test_markdown_lists_each_lesson() -> None:
     assert output.splitlines()[0] == "## Relevant lessons"
     assert "- When deploy fails: run migrations" in output
     assert "- When rollback: snapshot" in output
+
+
+def document_hit(*, active: bool = True) -> RecallHit:
+    base = hit("customer asks for a refund over $500", "require manager approval")
+    evidence = MemoryEvidence(
+        memory_id=base.record.id,
+        origin_kind="document",
+        source_id="doc-1",
+        document_id="doc-1",
+        chunk_id="chunk-1",
+        quote="Refunds over $500 require manager approval.",
+        section="Refunds",
+        document_title="Refund Policy",
+        document_version=2,
+        active=active,
+        created_at=NOW,
+    )
+    return base.model_copy(update={"evidence": [evidence]})
+
+
+def test_xml_includes_document_citations() -> None:
+    output = format_recall([document_hit()])
+    assert (
+        '<source document="Refund Policy" section="Refunds" version="2" '
+        'document_id="doc-1" chunk_id="chunk-1">'
+        "Refunds over $500 require manager approval.</source>"
+    ) in output
+
+
+def test_markdown_includes_document_citations() -> None:
+    output = format_recall([document_hit()], style="markdown")
+    assert (
+        "- When customer asks for a refund over $500: require manager approval"
+        " — *Refund Policy §Refunds (v2)*"
+    ) in output
+
+
+def test_inactive_evidence_is_not_cited() -> None:
+    output = format_recall([document_hit(active=False)])
+    assert "<source" not in output
+    plain = hit("customer asks for a refund over $500", "require manager approval")
+    assert output == format_recall([plain])
+
+
+def test_output_without_evidence_is_unchanged() -> None:
+    plain = hit("deploy fails", "run migrations")
+    assert format_recall([plain]) == (
+        "<memories>\n"
+        '  <memory id="abc123" salience="0.80" horizon="long_term">\n'
+        "    <trigger>deploy fails</trigger>\n"
+        "    <lesson>run migrations</lesson>\n"
+        "  </memory>\n"
+        "</memories>"
+    )
+    assert format_recall([plain], style="markdown") == (
+        "## Relevant lessons\n"
+        "- When deploy fails: run migrations"
+    )

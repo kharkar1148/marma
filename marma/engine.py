@@ -2,15 +2,35 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from marma import maintenance
+from marma.documents import (
+    MAX_DOCUMENT_CHARS,
+    MAX_DOCUMENT_CHUNKS,
+    ChunkDraft,
+    DocumentForgetResult,
+    DocumentIngestResult,
+    DocumentSummary,
+    ProcedureCandidate,
+    chunk_text,
+    compile_chunk,
+    content_hash,
+    normalize_document_text,
+    slugify,
+)
+from marma.errors import ConfigurationError
 from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
+    DocumentChunk,
+    DocumentKind,
+    DocumentVersion,
     EventPayload,
     ExplicitMemory,
     Horizon,
+    MemoryEvidence,
     MemoryLink,
     MemoryLinkType,
     MemoryStatus,
@@ -19,7 +39,7 @@ from marma.models import (
     WisdomCandidate,
     WisdomRecord,
 )
-from marma.protocols import EmbeddingProvider, LLMProvider, MemoryStore
+from marma.protocols import DocumentStore, EmbeddingProvider, LLMProvider, MemoryStore
 from marma.ranking import RankingConfig, reciprocal_rank_fusion, score_records
 from marma.reconciliation import (
     PendingCandidate,
@@ -110,6 +130,7 @@ class MarmaEngine:
         store: MemoryStore,
         llm: LLMProvider,
         embedder: EmbeddingProvider,
+        documents: DocumentStore | None = None,
         salience: SalienceGate | None = None,
         reconciliation: ReconciliationConfig | None = None,
         ranking: RankingConfig | None = None,
@@ -119,17 +140,55 @@ class MarmaEngine:
         self._store = store
         self._llm = llm
         self._embedder = embedder
+        if documents is not None:
+            self._documents: DocumentStore | None = documents
+        elif isinstance(store, DocumentStore):
+            self._documents = store
+        else:
+            self._documents = None
         self._salience = salience or SalienceGate()
         self._reconciliation = reconciliation or ReconciliationConfig()
         self._ranking = ranking or RankingConfig()
         self._maintenance = maintenance or MaintenanceConfig()
         self._clock = clock
 
+    def _require_documents(self) -> DocumentStore:
+        if self._documents is None:
+            raise ConfigurationError("This memory store does not support document provenance.")
+        return self._documents
+
+    async def _attach_evidence(
+        self,
+        memory_id: str,
+        *,
+        origin_kind: Literal["manual", "event", "experience", "legacy"],
+        source_id: str,
+        created_at: datetime,
+    ) -> None:
+        if self._documents is None:
+            return
+        await self._documents.attach_evidence(
+            MemoryEvidence(
+                memory_id=memory_id,
+                origin_kind=origin_kind,
+                source_id=source_id,
+                created_at=created_at,
+            )
+        )
+
     async def close(self) -> None:
         await self._store.close()
 
-    async def advise(self, scope: Scope, situation: str, limit: int = 5) -> Recommendation | None:
-        hits = await self.recall(scope, situation, limit=limit)
+    async def advise(
+        self,
+        scope: Scope,
+        situation: str,
+        limit: int = 5,
+        *,
+        hits: Sequence[RecallHit] | None = None,
+    ) -> Recommendation | None:
+        if hits is None:
+            hits = await self.recall(scope, situation, limit=limit)
         if not hits:
             return None
         return await synthesize(self._llm, situation, hits)
@@ -196,9 +255,14 @@ class MarmaEngine:
             enriched.specific_anchors if enriched is not None else (),
             text,
         )
-        record = _new_record(scope, candidate, self._clock())
+        now = self._clock()
+        record = _new_record(scope, candidate, now)
         embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
         await self._store.add(record, embedding)
+        manual_source = uuid4().hex
+        await self._attach_evidence(
+            record.id, origin_kind="manual", source_id=manual_source, created_at=now
+        )
         if generalize and enriched is not None and enriched.generic is not None:
             generic = enriched.generic.model_copy(
                 update={
@@ -206,7 +270,11 @@ class MarmaEngine:
                     "salience": max(enriched.generic.salience, candidate.salience),
                 }
             )
-            await self._reconcile_generic(scope, generic, record.id)
+            generic_id = await self._reconcile_generic(scope, generic, record.id)
+            if generic_id is not None:
+                await self._attach_evidence(
+                    generic_id, origin_kind="manual", source_id=manual_source, created_at=now
+                )
         return record
 
     async def _enrich_explicit(
@@ -295,18 +363,21 @@ class MarmaEngine:
             )
             record = _new_record(scope, candidate, now)
             await self._store.add(record, embedding)
+            await self._attach_evidence(
+                record.id, origin_kind="manual", source_id=uuid4().hex, created_at=now
+            )
             ids.append(record.id)
         return ids
 
     async def ingest_event(self, event: EventPayload) -> IngestResult:
         if not self._salience.allows_event(event):
             return IngestResult(skipped_reason="salience")
-        return await self._ingest_text(event.scope, event_to_text(event))
+        return await self._ingest_text(event.scope, event_to_text(event), origin_kind="event")
 
     async def remember(self, scope: Scope, text: str) -> IngestResult:
         if not self._salience.allows_text(text):
             return IngestResult(skipped_reason="salience")
-        return await self._ingest_text(scope, text)
+        return await self._ingest_text(scope, text, origin_kind="experience")
 
     async def recall(self, scope: Scope, query: str, limit: int = 5) -> list[RecallHit]:
         if not query.strip() or limit <= 0:
@@ -330,6 +401,14 @@ class MarmaEngine:
         ranked.sort(key=lambda pair: pair[1], reverse=True)
         ranked = ranked[:limit]
 
+        evidence_by_memory: dict[str, list[MemoryEvidence]] = {}
+        if self._documents is not None and ranked:
+            evidence_rows = await self._documents.list_evidence(
+                [record_id for record_id, _ in ranked]
+            )
+            for evidence in evidence_rows:
+                evidence_by_memory.setdefault(evidence.memory_id, []).append(evidence)
+
         hits: list[RecallHit] = []
         for record_id, score in ranked:
             in_vector = record_id in vector_ids
@@ -337,10 +416,364 @@ class MarmaEngine:
             source: Literal["vector", "lexical", "hybrid"] = (
                 "hybrid" if in_vector and in_lexical else "vector" if in_vector else "lexical"
             )
-            hits.append(RecallHit(record=records[record_id], score=score, source=source))
+            hits.append(
+                RecallHit(
+                    record=records[record_id],
+                    score=score,
+                    source=source,
+                    evidence=evidence_by_memory.get(record_id, []),
+                )
+            )
         return hits
 
-    async def _ingest_text(self, scope: Scope, text: str) -> IngestResult:
+    async def ingest_document(
+        self,
+        scope: Scope,
+        *,
+        title: str,
+        text: str,
+        document_key: str | None = None,
+        kind: DocumentKind = DocumentKind.SOP,
+        source_uri: str | None = None,
+        effective_at: datetime | None = None,
+    ) -> DocumentIngestResult:
+        """Version, chunk, compile, and reconcile a document into procedures."""
+        documents = self._require_documents()
+        normalized = normalize_document_text(text)
+        if not normalized:
+            raise ValueError("Document text is empty.")
+        if len(normalized) > MAX_DOCUMENT_CHARS:
+            raise ValueError(f"Document must be {MAX_DOCUMENT_CHARS} characters or fewer.")
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Document title is required.")
+        key = slugify(document_key) if document_key else slugify(clean_title)
+        digest = content_hash(normalized)
+        latest = await documents.latest_document(scope, key)
+        if latest is not None and latest.content_hash == digest:
+            return DocumentIngestResult(
+                document_id=latest.id,
+                document_key=key,
+                version=latest.version,
+                status="unchanged",
+            )
+
+        drafts = chunk_text(normalized)
+        if not drafts:
+            raise ValueError("Document text is empty.")
+        if len(drafts) > MAX_DOCUMENT_CHUNKS:
+            raise ValueError(f"Document has more than {MAX_DOCUMENT_CHUNKS} chunks.")
+
+        now = self._clock()
+        document = DocumentVersion(
+            scope=scope,
+            document_key=key,
+            title=clean_title,
+            kind=kind,
+            version=latest.version + 1 if latest is not None else 1,
+            content_hash=digest,
+            source_uri=source_uri,
+            effective_at=effective_at,
+            ingested_at=now,
+        )
+        chunks = [
+            DocumentChunk(
+                document_id=document.id,
+                ordinal=ordinal,
+                text=draft.text,
+                section=draft.section,
+            )
+            for ordinal, draft in enumerate(drafts)
+        ]
+
+        previous_records: list[WisdomRecord] = []
+        if latest is not None:
+            previous_records = [
+                record
+                for record in await documents.memories_from_document(latest.id)
+                if record.status == MemoryStatus.ACTIVE
+            ]
+        previous_by_rule = {
+            record.rule_key: record for record in previous_records if record.rule_key
+        }
+
+        compiled: list[tuple[ProcedureCandidate, DocumentChunk]] = []
+        seen: set[str] = set()
+        for chunk in chunks:
+            candidates = await compile_chunk(
+                self._llm,
+                title=document.title,
+                kind=document.kind,
+                chunk=ChunkDraft(text=chunk.text, section=chunk.section),
+                existing_rules=previous_records,
+                allowed_tags=ALLOWED_TAGS,
+            )
+            for extracted in candidates:
+                dedupe_key = (
+                    extracted.rule_key
+                    or f"{extracted.trigger_condition.casefold()}|{extracted.lesson.casefold()}"
+                )
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                compiled.append((extracted, chunk))
+
+        await documents.add_document(document, chunks)
+        result = DocumentIngestResult(
+            document_id=document.id,
+            document_key=key,
+            version=document.version,
+            status="ingested" if compiled else "empty",
+        )
+
+        if compiled:
+            allowed = _allowlist(ALLOWED_TAGS)
+            embeddings = await self._embedder.embed(
+                [candidate.trigger_condition for candidate, _ in compiled]
+            )
+            for (procedure, chunk), embedding in zip(compiled, embeddings, strict=True):
+                wisdom_candidate = WisdomCandidate(
+                    trigger_condition=procedure.trigger_condition,
+                    lesson=procedure.lesson,
+                    salience=procedure.salience,
+                    tags=_choose_tags(procedure.tags, allowed),
+                )
+                evidence = MemoryEvidence(
+                    memory_id="",
+                    origin_kind="document",
+                    source_id=document.id,
+                    document_id=document.id,
+                    chunk_id=chunk.id,
+                    quote=procedure.quote,
+                    section=procedure.section or chunk.section,
+                    document_title=document.title,
+                    document_version=document.version,
+                    created_at=now,
+                )
+                await self._apply_document_candidate(
+                    scope,
+                    candidate=wisdom_candidate,
+                    rule_key=procedure.rule_key,
+                    embedding=list(embedding),
+                    evidence=evidence,
+                    previous_by_rule=previous_by_rule,
+                    result=result,
+                    now=now,
+                )
+
+        if latest is not None:
+            affected_ids = await documents.withdraw_document_evidence(latest.id)
+            for memory_id in affected_ids:
+                record = await self._store.get(memory_id)
+                if record is None or record.status != MemoryStatus.ACTIVE:
+                    continue
+                remaining = await documents.list_evidence([memory_id], active_only=True)
+                if remaining:
+                    continue
+                retired = record.model_copy(
+                    update={
+                        "status": MemoryStatus.RETIRED,
+                        "retirement_reason": "no_active_supporting_evidence",
+                        "updated_at": now,
+                    }
+                )
+                await self._store.update(retired)
+                result.retired.append(memory_id)
+        return result
+
+    async def _apply_document_candidate(
+        self,
+        scope: Scope,
+        *,
+        candidate: WisdomCandidate,
+        rule_key: str | None,
+        embedding: list[float],
+        evidence: MemoryEvidence,
+        previous_by_rule: Mapping[str, WisdomRecord],
+        result: DocumentIngestResult,
+        now: datetime,
+    ) -> None:
+        documents = self._require_documents()
+        action: ReconciliationAction | None = None
+        target_id: str | None = None
+
+        if rule_key and rule_key in previous_by_rule:
+            previous = previous_by_rule[rule_key]
+            target_id = previous.id
+            same = _procedure_signature(previous) == _procedure_signature_candidate(
+                candidate
+            )
+            action = ReconciliationAction.NOOP if same else ReconciliationAction.SUPERSEDE
+        else:
+            neighbors = await self._find_neighbors(scope, embedding, 0)
+            if neighbors:
+                pending = PendingCandidate(
+                    index=0,
+                    candidate=candidate,
+                    abstraction_level=0,
+                    embedding=embedding,
+                    neighbors=neighbors,
+                )
+                decisions = await decide_actions(self._llm, [pending])
+                decision = validate_decision(decisions.get(0), pending)
+                action = decision.action
+                target_id = decision.target_id
+                # A document must never rewrite the claim of an existing record;
+                # a changed document rule supersedes it with a fresh, cited record.
+                if action == ReconciliationAction.UPDATE:
+                    action = ReconciliationAction.SUPERSEDE
+            else:
+                action = ReconciliationAction.ADD
+
+        target: WisdomRecord | None = None
+        if action != ReconciliationAction.ADD and target_id is not None:
+            target = await self._store.get(target_id)
+            if target is not None and (
+                target.scope != scope or target.status != MemoryStatus.ACTIVE
+            ):
+                target = None
+            if target is None:
+                action = ReconciliationAction.ADD
+
+        evidence = evidence.model_copy(update={"memory_id": target.id}) if target else evidence
+
+        if action == ReconciliationAction.NOOP and target is not None:
+            existing_evidence = await documents.list_evidence([target.id], active_only=False)
+            if not existing_evidence:
+                await documents.attach_evidence(
+                    MemoryEvidence(
+                        memory_id=target.id,
+                        origin_kind="legacy",
+                        source_id=target.id,
+                        created_at=now,
+                    )
+                )
+            updated = _reinforce(target, now)
+            if updated.rule_key is None and rule_key:
+                updated = updated.model_copy(update={"rule_key": rule_key})
+            await self._store.update(updated)
+            await documents.attach_evidence(
+                evidence.model_copy(update={"memory_id": target.id})
+            )
+            result.unchanged.append(target.id)
+            return
+
+        record = _new_record(scope, candidate, now, rule_key=rule_key)
+        if action == ReconciliationAction.SUPERSEDE and target is not None:
+            await self._store.add(record, embedding)
+            superseded = target.model_copy(
+                update={
+                    "status": MemoryStatus.SUPERSEDED,
+                    "links": _add_link(
+                        target.links,
+                        MemoryLink(type=MemoryLinkType.SUPERSEDED_BY, memory_id=record.id),
+                    ),
+                    "updated_at": now,
+                }
+            )
+            await self._store.update(superseded)
+            await documents.attach_evidence(
+                evidence.model_copy(update={"memory_id": record.id})
+            )
+            result.created.append(record.id)
+            result.superseded.append(target.id)
+            return
+
+        await self._store.add(record, embedding)
+        await documents.attach_evidence(evidence.model_copy(update={"memory_id": record.id}))
+        result.created.append(record.id)
+
+    async def list_documents(self, scope: Scope) -> list[DocumentSummary]:
+        documents = self._require_documents()
+        latest_by_key: dict[str, DocumentVersion] = {}
+        for document in await documents.list_documents(scope):
+            latest_by_key[document.document_key] = document
+        summaries: list[DocumentSummary] = []
+        for key in sorted(latest_by_key):
+            document = latest_by_key[key]
+            records = await documents.memories_from_document(document.id)
+            rule_count = sum(1 for record in records if record.status == MemoryStatus.ACTIVE)
+            summaries.append(
+                DocumentSummary(
+                    document_id=document.id,
+                    document_key=document.document_key,
+                    title=document.title,
+                    kind=document.kind,
+                    version=document.version,
+                    effective_at=document.effective_at,
+                    ingested_at=document.ingested_at,
+                    rule_count=rule_count,
+                )
+            )
+        return summaries
+
+    async def get_document(self, scope: Scope, document_id: str) -> DocumentVersion | None:
+        documents = self._require_documents()
+        document = await documents.get_document(document_id)
+        if document is None or document.scope != scope:
+            return None
+        return document
+
+    async def read_source(
+        self, scope: Scope, document_id: str, chunk_id: str
+    ) -> tuple[DocumentVersion, DocumentChunk] | None:
+        documents = self._require_documents()
+        document = await self.get_document(scope, document_id)
+        if document is None:
+            return None
+        chunk = await documents.get_chunk(chunk_id)
+        if chunk is None or chunk.document_id != document.id:
+            return None
+        return document, chunk
+
+    async def list_document_chunks(
+        self, scope: Scope, document_id: str
+    ) -> list[DocumentChunk]:
+        documents = self._require_documents()
+        if await self.get_document(scope, document_id) is None:
+            return []
+        return await documents.list_chunks(document_id)
+
+    async def list_document_memories(
+        self, scope: Scope, document_id: str
+    ) -> list[WisdomRecord]:
+        documents = self._require_documents()
+        if await self.get_document(scope, document_id) is None:
+            return []
+        return await documents.memories_from_document(document_id)
+
+    async def forget_document(
+        self, scope: Scope, document_id: str
+    ) -> DocumentForgetResult:
+        documents = self._require_documents()
+        document = await documents.get_document(document_id)
+        if document is None or document.scope != scope:
+            return DocumentForgetResult(document_id=document_id)
+        affected_ids, evidence_removed = await documents.delete_document_evidence(document_id)
+        memories_deleted = 0
+        for memory_id in affected_ids:
+            remaining = await documents.list_evidence([memory_id], active_only=True)
+            if remaining:
+                continue
+            record = await self._store.get(memory_id)
+            if record is None:
+                continue
+            await self._store.delete([memory_id])
+            memories_deleted += 1
+        await documents.delete_document(document_id)
+        return DocumentForgetResult(
+            document_id=document_id,
+            memories_deleted=memories_deleted,
+            evidence_removed=evidence_removed,
+        )
+
+    async def _ingest_text(
+        self,
+        scope: Scope,
+        text: str,
+        *,
+        origin_kind: Literal["experience", "event"] = "experience",
+    ) -> IngestResult:
         extracted = await extract_candidates(self._llm, text)
         to_embed: list[tuple[WisdomCandidate, Literal[0, 1], int | None]] = []
         generic_parent: dict[int, int] = {}
@@ -385,6 +818,7 @@ class MarmaEngine:
 
         result = IngestResult()
         now = self._clock()
+        source_id = uuid4().hex
         resolved_ids: dict[int, str] = {}
         for item in pending:
             if item.abstraction_level != 0:
@@ -393,6 +827,9 @@ class MarmaEngine:
             record_id = await self._apply(scope, item, decision, now, result)
             if record_id is not None:
                 resolved_ids[item.index] = record_id
+                await self._attach_evidence(
+                    record_id, origin_kind=origin_kind, source_id=source_id, created_at=now
+                )
         for item in pending:
             if item.abstraction_level != 1:
                 continue
@@ -400,7 +837,13 @@ class MarmaEngine:
             if specific_id is None:
                 continue
             decision = validate_decision(decisions.get(item.index), item)
-            await self._apply(scope, item, decision, now, result, supported_by=specific_id)
+            generic_id = await self._apply(
+                scope, item, decision, now, result, supported_by=specific_id
+            )
+            if generic_id is not None:
+                await self._attach_evidence(
+                    generic_id, origin_kind=origin_kind, source_id=source_id, created_at=now
+                )
         return result
 
     async def _find_neighbors(
@@ -540,6 +983,7 @@ def _new_record(
     *,
     abstraction_level: Literal[0, 1] = 0,
     supported_by: str | None = None,
+    rule_key: str | None = None,
 ) -> WisdomRecord:
     if candidate.ttl_seconds is not None:
         horizon = Horizon.SHORT_TERM
@@ -559,6 +1003,25 @@ def _new_record(
         expires_at=expires_at,
         abstraction_level=abstraction_level,
         links=_add_support_link([], supported_by),
+        rule_key=rule_key,
+    )
+
+
+def _normalize_phrase(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def _procedure_signature(record: WisdomRecord) -> str:
+    return (
+        f"{_normalize_phrase(record.trigger_condition)}"
+        f"|{_normalize_phrase(record.lesson)}"
+    )
+
+
+def _procedure_signature_candidate(candidate: WisdomCandidate) -> str:
+    return (
+        f"{_normalize_phrase(candidate.trigger_condition)}"
+        f"|{_normalize_phrase(candidate.lesson)}"
     )
 
 
