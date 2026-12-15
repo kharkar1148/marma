@@ -264,6 +264,40 @@ class MarmaEngine:
         await self._store.update(updated, embedding)
         return updated
 
+    async def import_memories(
+        self,
+        scope: Scope,
+        memories: Sequence[tuple[str, str]],
+        *,
+        salience: float = 1.0,
+    ) -> list[str]:
+        """Insert pre-written lessons directly, without an extraction call.
+
+        Each item is a ``(trigger_condition, lesson)`` pair. Triggers are embedded
+        and stored as specific, long-term memories. Useful for seeding a demo,
+        bulk imports, and migrations from another store.
+        """
+        cleaned = [
+            (trigger.strip(), lesson.strip())
+            for trigger, lesson in memories
+            if trigger.strip() and lesson.strip()
+        ]
+        if not cleaned:
+            return []
+        embeddings = await self._embedder.embed([trigger for trigger, _ in cleaned])
+        now = self._clock()
+        ids: list[str] = []
+        for (trigger, lesson), embedding in zip(cleaned, embeddings, strict=True):
+            candidate = WisdomCandidate(
+                trigger_condition=trigger,
+                lesson=lesson,
+                salience=salience,
+            )
+            record = _new_record(scope, candidate, now)
+            await self._store.add(record, embedding)
+            ids.append(record.id)
+        return ids
+
     async def ingest_event(self, event: EventPayload) -> IngestResult:
         if not self._salience.allows_event(event):
             return IngestResult(skipped_reason="salience")
