@@ -153,10 +153,23 @@ def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, s
     return scope, title, text, document_key, kind, source_uri
 
 
-def load_memories(tenant_id: str) -> list[dict[str, Any]]:
+def _memory_scope_filters(scope: Scope) -> tuple[Any, ...]:
+    return (
+        MemoryRow.tenant_id == scope.tenant_id,
+        MemoryRow.namespace == scope.namespace,
+        MemoryRow.app_id.is_(None)
+        if scope.app_id is None
+        else MemoryRow.app_id == scope.app_id,
+        MemoryRow.user_id.is_(None)
+        if scope.user_id is None
+        else MemoryRow.user_id == scope.user_id,
+    )
+
+
+def load_memories(scope: Scope) -> list[dict[str, Any]]:
     statement = (
         select(MemoryRow)
-        .where(MemoryRow.tenant_id == tenant_id)
+        .where(*_memory_scope_filters(scope))
         .order_by(MemoryRow.created_at.desc())
     )
     with Session(listing_engine) as session:
@@ -328,7 +341,11 @@ def documents_ask() -> Any:
     question = str(payload.get("question") or payload.get("situation") or "").strip()
     if not question:
         raise ValueError("A question is required.")
-    limit = int(payload.get("limit") or 5)
+    try:
+        requested_limit = int(payload.get("limit") or 5)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("limit must be an integer.") from exc
+    limit = max(1, min(requested_limit, 25))
     candidates = run(engine.recall(scope, question, limit=max(limit * 4, 10)))
     document_hits = [
         hit
@@ -360,8 +377,7 @@ def prune() -> Any:
 
 @app.get("/api/memories")
 def memories() -> Any:
-    tenant_id = request.args.get("tenant_id") or "demo"
-    return jsonify(load_memories(tenant_id))
+    return jsonify(load_memories(query_scope()))
 
 
 @app.post("/api/memories/delete")
@@ -374,20 +390,14 @@ def delete_memories() -> Any:
         raise ValueError("expected a non-empty list of memory ids")
     ids = [str(record_id) for record_id in ids if record_id]
 
-    tenant_id = str((payload.get("scope") or {}).get("tenant_id") or "demo")
-    scopes: dict[tuple[str, str | None, str | None, str], list[str]] = {}
+    scope = parse_scope(payload)
     with Session(listing_engine) as session:
-        statement = select(MemoryRow).where(
-            MemoryRow.id.in_(ids), MemoryRow.tenant_id == tenant_id
+        statement = select(MemoryRow.id).where(
+            MemoryRow.id.in_(ids), *_memory_scope_filters(scope)
         )
-        for row in session.scalars(statement):
-            key = (row.tenant_id, row.user_id, row.app_id, row.namespace)
-            scopes.setdefault(key, []).append(row.id)
+        record_ids = list(session.scalars(statement))
 
-    deleted = 0
-    for (tenant, user, app, namespace), record_ids in scopes.items():
-        scope = Scope(tenant_id=tenant, user_id=user, app_id=app, namespace=namespace)
-        deleted += run(engine.forget(scope, record_ids))
+    deleted = run(engine.forget(scope, record_ids)) if record_ids else 0
     return jsonify({"deleted": deleted})
 
 

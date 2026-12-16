@@ -43,20 +43,13 @@ async def run_case(
                     result,
                     f"step {index}: status {ingested.status!r} != {step.expect_status!r}",
                 )
-            if ingested.version != step.expect_version:
-                append_failure(
-                    result,
-                    f"step {index}: version {ingested.version} != {step.expect_version}",
-                )
             created = await _rule_keys(runtime, ingested.created)
             unchanged = await _rule_keys(runtime, ingested.unchanged)
             superseded = await _rule_keys(runtime, ingested.superseded)
-            retired = await _rule_keys(runtime, ingested.retired)
             for label, expected, actual in (
                 ("created", step.expect_created, created),
                 ("unchanged", step.expect_unchanged, unchanged),
                 ("superseded", step.expect_superseded, superseded),
-                ("retired", step.expect_retired, retired),
             ):
                 if sorted(expected) != actual:
                     append_failure(
@@ -69,11 +62,9 @@ async def run_case(
                 {
                     "document_key": step.document_key,
                     "status": ingested.status,
-                    "version": ingested.version,
                     "created": created,
                     "unchanged": unchanged,
                     "superseded": superseded,
-                    "retired": retired,
                 }
             )
 
@@ -109,18 +100,13 @@ async def run_case(
                         f"query {index}: forbidden lesson fragment {forbidden!r} recalled",
                     )
             if (
-                query.expect_source_version is not None
-                or query.expect_source_title is not None
+                query.expect_source_title is not None
             ):
                 citation_checks += 1
                 cited = any(
                     any(
                         evidence.origin_kind == "document"
                         and evidence.active
-                        and (
-                            query.expect_source_version is None
-                            or evidence.document_version == query.expect_source_version
-                        )
                         and (
                             query.expect_source_title is None
                             or evidence.document_title == query.expect_source_title
@@ -134,8 +120,7 @@ async def run_case(
                 else:
                     append_failure(
                         result,
-                        f"query {index}: missing citation with version "
-                        f"{query.expect_source_version!r} title "
+                        f"query {index}: missing citation with title "
                         f"{query.expect_source_title!r}",
                     )
             if len(result.failures) == failures_before:

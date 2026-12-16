@@ -118,7 +118,7 @@ def test_docs_add_list_show_remove(
     )
     add_out = capsys.readouterr().out
     assert code == 0
-    assert "ingested refund-policy v1" in add_out
+    assert "ingested refund-policy (" in add_out
     assert "created=1" in add_out
     assert "processed: 1/1 chunks, 1 procedures, 1 LLM calls" in add_out
     match = re.search(r"\(([0-9a-f]{32})\)", add_out)
@@ -136,7 +136,7 @@ def test_docs_add_list_show_remove(
     code = main(["docs", "show", document_id, "--db", str(db)])
     show_out = capsys.readouterr().out
     assert code == 0
-    assert f"Refund Policy [policy] refund-policy v1 ({document_id})" in show_out
+    assert f"Refund Policy [policy] refund-policy ({document_id})" in show_out
     assert "require manager approval" in show_out
 
     code = main(["docs", "remove", document_id, "--db", str(db)])

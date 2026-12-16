@@ -98,12 +98,10 @@ class DocumentStep(BaseModel):
     text: str
     document_key: str
     kind: str = "sop"
-    expect_status: Literal["ingested", "unchanged", "empty"]
-    expect_version: int
+    expect_status: Literal["ingested", "empty"]
     expect_created: list[str] = Field(default_factory=list)
     expect_unchanged: list[str] = Field(default_factory=list)
     expect_superseded: list[str] = Field(default_factory=list)
-    expect_retired: list[str] = Field(default_factory=list)
 
 
 class DocumentQuery(BaseModel):
@@ -111,7 +109,6 @@ class DocumentQuery(BaseModel):
     limit: int = 5
     expect_lesson_contains: list[str] = Field(default_factory=list)
     forbid_lesson_contains: list[str] = Field(default_factory=list)
-    expect_source_version: int | None = None
     expect_source_title: str | None = None
     expect_empty: bool = False
 

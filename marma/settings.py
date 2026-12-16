@@ -15,6 +15,7 @@ class MarmaSettings(BaseSettings):
         validation_alias=AliasChoices("MARMA_LLM_API_KEY", "OPENAI_API_KEY"),
     )
     llm_base_url: str | None = None
+    document_token_limit: int = Field(default=1_000_000, ge=1)
 
     embedding_provider: Literal["openai"] = "openai"
     embedding_model: str = "text-embedding-3-small"

@@ -6,8 +6,8 @@ from pydantic import BaseModel
 from marma.models import (
     DocumentChunk,
     DocumentProcessingStats,
+    DocumentSource,
     DocumentStatus,
-    DocumentVersion,
     MemoryEvidence,
     MemoryStatus,
     Scope,
@@ -56,18 +56,12 @@ class MemoryStore(Protocol):
 @runtime_checkable
 class DocumentStore(Protocol):
     async def add_document(
-        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+        self, document: DocumentSource, chunks: Sequence[DocumentChunk]
     ) -> None: ...
 
-    async def get_document(self, document_id: str) -> DocumentVersion | None: ...
+    async def get_document(self, document_id: str) -> DocumentSource | None: ...
 
-    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None: ...
-
-    async def find_document_by_hash(
-        self, scope: Scope, document_key: str, content_hash: str
-    ) -> DocumentVersion | None: ...
-
-    async def list_documents(self, scope: Scope) -> list[DocumentVersion]: ...
+    async def list_documents(self, scope: Scope) -> list[DocumentSource]: ...
 
     async def update_document_status(
         self,
@@ -78,7 +72,7 @@ class DocumentStore(Protocol):
         stats: DocumentProcessingStats | None = None,
     ) -> None: ...
 
-    async def unfinished_documents(self) -> list[DocumentVersion]: ...
+    async def unfinished_documents(self) -> list[DocumentSource]: ...
 
     async def list_chunks(self, document_id: str) -> list[DocumentChunk]: ...
 
@@ -92,8 +86,6 @@ class DocumentStore(Protocol):
         self, memory_ids: Sequence[str], *, active_only: bool = True
     ) -> list[MemoryEvidence]: ...
 
-    async def withdraw_document_evidence(self, document_id: str) -> list[str]: ...
-
     async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]: ...
 
     async def delete_document(self, document_id: str) -> None: ...
@@ -105,6 +97,7 @@ class LLMProvider(Protocol):
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T: ...
 
 

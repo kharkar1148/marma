@@ -62,6 +62,7 @@ class _UnusedLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         raise MarmaError("This command does not call the LLM")
 
@@ -308,9 +309,9 @@ async def cmd_docs_add(args: argparse.Namespace) -> int:
             )
             print(
                 f"{path}: {result.status} {result.document_key} "
-                f"v{result.version} ({result.document_id}) "
-                f"created={len(result.created)} updated={len(result.updated)} "
-                f"superseded={len(result.superseded)} retired={len(result.retired)} "
+                f"({result.document_id}) "
+                f"created={len(result.created)} "
+                f"superseded={len(result.superseded)} "
                 f"unchanged={len(result.unchanged)}"
             )
             if result.stats is not None:
@@ -332,7 +333,7 @@ async def cmd_docs_list(args: argparse.Namespace) -> int:
         return 0
     for document in documents:
         print(
-            f"{document.document_key}\tv{document.version}\t{document.kind.value}\t"
+            f"{document.document_key}\t{document.kind.value}\t"
             f"{document.title}\t{rules_label(document.rule_count)}\t{document.document_id}"
         )
     return 0
@@ -343,12 +344,14 @@ def rules_label(count: int) -> str:
 
 
 def format_document_stats(stats: DocumentProcessingStats) -> str:
+    estimated = "estimated " if stats.token_usage_estimated else ""
     return (
         f"{stats.chunks_processed}/{stats.chunks_total} chunks, "
         f"{stats.procedures_extracted} procedures, "
         f"{stats.llm_calls} LLM calls, "
-        f"{stats.total_tokens} tokens "
-        f"({stats.prompt_tokens} prompt, {stats.completion_tokens} completion), "
+        f"{estimated}{stats.total_tokens} tokens "
+        f"({stats.prompt_tokens} prompt, {stats.completion_tokens} completion, "
+        f"{stats.embedding_tokens} embedding), "
         f"{stats.embedding_calls} embedding calls ({stats.embedded_texts} texts), "
         f"{stats.duration_seconds:.2f}s"
     )
@@ -367,7 +370,7 @@ async def cmd_docs_show(args: argparse.Namespace) -> int:
         memories = await engine.list_document_memories(scope, document.id)
         print(
             f"{document.title} [{document.kind.value}] "
-            f"{document.document_key} v{document.version} ({document.id})"
+            f"{document.document_key} ({document.id})"
         )
         print(f"  status: {document.status}")
         if document.error:
@@ -451,7 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
     recall_parser.set_defaults(func=cmd_recall)
 
     docs_parser = subparsers.add_parser(
-        "docs", help="Manage versioned document sources and their procedures"
+        "docs", help="Manage document sources and their procedures"
     )
     docs_subparsers = docs_parser.add_subparsers(dest="docs_command", required=True)
 
@@ -460,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_parser.add_argument("--db", help="database path")
     add_parser.add_argument("--title", help="document title (single document only)")
     add_parser.add_argument(
-        "--key", help="stable document key for versioning (single document only)"
+        "--key", help="document label (single document only)"
     )
     add_parser.add_argument(
         "--kind",
@@ -468,25 +471,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=DocumentKind.SOP.value,
         help="document kind (default: sop)",
     )
-    add_parser.add_argument("--effective-at", help="ISO-8601 effective date for this version")
+    add_parser.add_argument("--effective-at", help="ISO-8601 effective date for this source")
     _add_scope_args(add_parser)
     add_parser.set_defaults(func=cmd_docs_add)
 
-    list_parser = docs_subparsers.add_parser("list", help="List documents and latest versions")
+    list_parser = docs_subparsers.add_parser("list", help="List stored document sources")
     list_parser.add_argument("--db", help="database path")
     _add_scope_args(list_parser)
     list_parser.set_defaults(func=cmd_docs_list)
 
     show_parser = docs_subparsers.add_parser("show", help="Show a document and its current rules")
-    show_parser.add_argument("document_id", help="document version id")
+    show_parser.add_argument("document_id", help="document source id")
     show_parser.add_argument("--db", help="database path")
     _add_scope_args(show_parser)
     show_parser.set_defaults(func=cmd_docs_show)
 
     remove_parser = docs_subparsers.add_parser(
-        "remove", help="Withdraw a document and delete rules supported only by it"
+        "remove", help="Remove a document source and rules supported only by it"
     )
-    remove_parser.add_argument("document_id", help="document version id")
+    remove_parser.add_argument("document_id", help="document source id")
     remove_parser.add_argument("--db", help="database path")
     _add_scope_args(remove_parser)
     remove_parser.set_defaults(func=cmd_docs_remove)

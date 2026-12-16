@@ -1,4 +1,4 @@
-"""Ingest a versioned policy document and recall cited procedures.
+"""Ingest independent policy sources and recall cited procedures.
 
 Run from the repo root:
 
@@ -51,10 +51,10 @@ Refunds over $1000 require manager approval.
 
 def _print_result(label: str, result: DocumentIngestResult) -> None:
     print(f"{label}")
-    print(f"  status={result.status} version={result.version} document_id={result.document_id}")
+    print(f"  status={result.status} document_id={result.document_id}")
     print(
         f"  created={len(result.created)} unchanged={len(result.unchanged)} "
-        f"superseded={len(result.superseded)} retired={len(result.retired)}"
+        f"superseded={len(result.superseded)}"
     )
 
 
@@ -81,7 +81,7 @@ async def _show_recall(engine: MarmaEngine, label: str) -> None:
         if source is not None:
             document, chunk = source
             print(
-                f"\n  cited source: {document.title} v{document.version} "
+                f"\n  cited source: {document.title} "
                 f"§{chunk.section}: {chunk.text}"
             )
             break
@@ -92,34 +92,32 @@ async def run_example(settings: MarmaSettings, db_path: Path) -> int:
     try:
         print(f"Using database: {db_path}\n")
 
-        v1 = await engine.ingest_document(
+        first = await engine.ingest_document(
             SCOPE,
             title="Refund Policy",
             text=POLICY_V1,
             document_key="refund-policy",
             kind=DocumentKind.POLICY,
         )
-        _print_result("1. Ingested Refund Policy v1", v1)
-        await _show_recall(engine, "Recall with v1:")
+        _print_result("1. Ingested Refund Policy source", first)
+        await _show_recall(engine, "Recall after first source:")
 
-        v2 = await engine.ingest_document(
+        second = await engine.ingest_document(
             SCOPE,
             title="Refund Policy",
             text=POLICY_V2,
             document_key="refund-policy",
             kind=DocumentKind.POLICY,
         )
-        _print_result(
-            "2. Ingested Refund Policy v2 ($500 -> $1000, timing rule removed)", v2
-        )
+        _print_result("2. Ingested another independent Refund Policy source", second)
         await _show_recall(
-            engine, "Recall with v2 (changed rule superseded, removed rule retired):"
+            engine, "Recall after normal memory reconciliation:"
         )
 
         documents = await engine.list_documents(SCOPE)
         for summary in documents:
             print(
-                f"\nLatest document: {summary.title} v{summary.version} "
+                f"\nStored source: {summary.title} "
                 f"({summary.rule_count} active rules, id={summary.document_id})"
             )
     finally:
@@ -129,7 +127,7 @@ async def run_example(settings: MarmaSettings, db_path: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Ingest and update a policy document, then recall cited procedures."
+        description="Ingest independent policy sources and recall cited procedures."
     )
     parser.add_argument(
         "--db",

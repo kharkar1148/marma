@@ -7,7 +7,7 @@ from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
     DocumentChunk,
     DocumentKind,
-    DocumentVersion,
+    DocumentSource,
     EventPayload,
     Horizon,
     MemoryEvidence,
@@ -31,7 +31,7 @@ __all__ = [
     "DocumentIngestResult",
     "DocumentKind",
     "DocumentSummary",
-    "DocumentVersion",
+    "DocumentSource",
     "EventPayload",
     "Horizon",
     "IngestResult",

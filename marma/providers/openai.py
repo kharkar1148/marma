@@ -5,7 +5,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from marma.errors import MarmaError
-from marma.usage import record_llm_usage
+from marma.usage import record_embedding_usage, record_llm_usage, usage_sink_active
 
 DEFAULT_EMBEDDING_DIMENSIONS = 1536
 
@@ -26,12 +26,20 @@ class OpenAILLMProvider:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
-        completion = await self._client.chat.completions.parse(
-            model=self._model,
-            messages=cast(Any, list(messages)),
-            response_format=response_model,
-        )
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "messages": cast(Any, list(messages)),
+            "response_format": response_model,
+        }
+        if max_completion_tokens is not None:
+            kwargs["max_completion_tokens"] = max_completion_tokens
+        client = self._client
+        if max_completion_tokens is not None:
+            # Avoid automatic retries duplicating billed work outside the document budget.
+            client = client.with_options(max_retries=0)
+        completion = await client.chat.completions.parse(**kwargs)
         usage = getattr(completion, "usage", None)
         if usage is not None:
             record_llm_usage(
@@ -42,7 +50,7 @@ class OpenAILLMProvider:
         parsed = completion.choices[0].message.parsed
         if parsed is None:
             raise MarmaError("LLM response did not match the requested schema")
-        return parsed
+        return cast(T, parsed)
 
 
 class OpenAIEmbeddingProvider:
@@ -68,5 +76,15 @@ class OpenAIEmbeddingProvider:
         kwargs: dict[str, Any] = {"model": self._model, "input": list(texts)}
         if self._requested_dimensions is not None:
             kwargs["dimensions"] = self._requested_dimensions
-        response = await self._client.embeddings.create(**kwargs)
+        client = self._client
+        if usage_sink_active():
+            # Document input tokens are budgeted per request; do not silently retry them.
+            client = client.with_options(max_retries=0)
+        response = await client.embeddings.create(**kwargs)
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            record_embedding_usage(
+                prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                total_tokens=getattr(usage, "total_tokens", 0) or 0,
+            )
         return [list(item.embedding) for item in response.data]

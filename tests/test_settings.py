@@ -13,6 +13,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "MARMA_LLM_API_KEY",
         "MARMA_EMBEDDING_API_KEY",
         "MARMA_LLM_MODEL",
+        "MARMA_DOCUMENT_TOKEN_LIMIT",
         "MARMA_EMBEDDING_MODEL",
         "OPENAI_API_KEY",
     ):
@@ -23,6 +24,7 @@ def test_defaults_when_no_env() -> None:
     settings = MarmaSettings()
     assert settings.llm_provider == "openai"
     assert settings.llm_model == "gpt-6-luna"
+    assert settings.document_token_limit == 1_000_000
     assert settings.embedding_model == "text-embedding-3-small"
     assert settings.llm_api_key is None
     assert settings.db_path == Path("data/marma.db")
@@ -38,6 +40,16 @@ def test_marma_keys_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.embedding_api_key is not None
     assert settings.embedding_api_key.get_secret_value() == "emb-key"
     assert settings.llm_model == "custom-chat"
+
+
+def test_document_token_limit_is_configurable_and_positive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MARMA_DOCUMENT_TOKEN_LIMIT", "250000")
+    assert MarmaSettings().document_token_limit == 250_000
+    monkeypatch.setenv("MARMA_DOCUMENT_TOKEN_LIMIT", "0")
+    with pytest.raises(ValueError):
+        MarmaSettings()
 
 
 def test_openai_key_is_fallback(monkeypatch: pytest.MonkeyPatch) -> None:

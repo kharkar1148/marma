@@ -56,6 +56,7 @@ class ReplayLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         if self._calls is None:
             self._calls = self._load()
@@ -94,8 +95,13 @@ class RecordingLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
-        response = await self._inner.extract(messages=messages, response_model=response_model)
+        response = await self._inner.extract(
+            messages=messages,
+            response_model=response_model,
+            max_completion_tokens=max_completion_tokens,
+        )
         self._calls.append(
             {
                 "response_model": response_model.__name__,
@@ -130,10 +136,15 @@ class InstrumentedLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         started = time.perf_counter()
         try:
-            return await self._inner.extract(messages=messages, response_model=response_model)
+            return await self._inner.extract(
+                messages=messages,
+                response_model=response_model,
+                max_completion_tokens=max_completion_tokens,
+            )
         finally:
             self._stats.llm_calls += 1
             self._stats.elapsed_seconds += time.perf_counter() - started

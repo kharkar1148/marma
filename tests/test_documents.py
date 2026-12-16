@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,15 +12,16 @@ from marma.documents import (
     ProcedureCandidate,
     chunk_text,
     compile_chunk,
-    content_hash,
     normalize_document_text,
 )
-from marma.engine import MarmaEngine
+from marma.engine import MarmaEngine, _MeteredLLM
+from marma.errors import DocumentTokenLimitExceeded
 from marma.formatting import format_recall
 from marma.models import (
     DocumentChunk,
     DocumentKind,
-    DocumentVersion,
+    DocumentProcessingStats,
+    DocumentSource,
     EventPayload,
     ExplicitMemory,
     Horizon,
@@ -50,6 +52,7 @@ class SequenceLLM:
     def __init__(self, responses: Sequence[BaseModel] = ()) -> None:
         self._responses = list(responses)
         self.calls: list[type[BaseModel]] = []
+        self.completion_limits: list[int | None] = []
 
     def enqueue(self, *responses: BaseModel) -> None:
         self._responses.extend(responses)
@@ -59,8 +62,10 @@ class SequenceLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         self.calls.append(response_model)
+        self.completion_limits.append(max_completion_tokens)
         if not self._responses:
             raise AssertionError(f"no scripted response for {response_model.__name__}")
         response = self._responses.pop(0)
@@ -77,12 +82,43 @@ class TokenReportingLLM(SequenceLLM):
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         response = await super().extract(
             messages=messages, response_model=response_model
         )
         record_llm_usage(prompt_tokens=10, completion_tokens=5)
         return response
+
+
+async def test_metered_llm_passes_a_per_call_completion_limit() -> None:
+    llm = SequenceLLM([compiled()])
+    stats = DocumentProcessingStats()
+    meter = _MeteredLLM(llm, stats, token_limit=100_000)
+
+    await meter.extract(
+        messages=[{"role": "user", "content": "extract procedures"}],
+        response_model=CompiledProcedures,
+    )
+
+    assert len(llm.completion_limits) == 1
+    assert 1 <= llm.completion_limits[0] <= 8192
+    assert 0 < stats.total_tokens <= 100_000
+
+
+async def test_metered_llm_rejects_a_call_that_cannot_fit_remaining_budget() -> None:
+    llm = SequenceLLM([compiled()])
+    stats = DocumentProcessingStats()
+    meter = _MeteredLLM(llm, stats, token_limit=1)
+
+    with pytest.raises(DocumentTokenLimitExceeded, match="Document token limit"):
+        await meter.extract(
+            messages=[{"role": "user", "content": "extract procedures"}],
+            response_model=CompiledProcedures,
+        )
+
+    assert llm.calls == []
+    assert stats.llm_calls == 0
 
 
 class MappedEmbedder:
@@ -176,11 +212,10 @@ def test_chunk_text_hard_splits_long_section_with_overlap() -> None:
     assert drafts[1].text.startswith(drafts[0].text[-100:])
 
 
-def test_normalize_document_text_hash_ignores_trailing_space_and_crlf() -> None:
+def test_normalize_document_text_ignores_trailing_space_and_crlf() -> None:
     first = normalize_document_text("## Rule\r\nRefunds over $500.   \r\n")
     second = normalize_document_text("## Rule\nRefunds over $500.\n")
     assert first == second
-    assert content_hash(first) == content_hash(second)
 
 
 async def test_compile_chunk_validates_quotes_and_normalizes_whitespace() -> None:
@@ -216,7 +251,6 @@ async def test_compile_chunk_validates_quotes_and_normalizes_whitespace() -> Non
         title="Refund Policy",
         kind=DocumentKind.POLICY,
         chunk=chunk,
-        existing_rules=[],
         allowed_tags=("approval",),
     )
     assert len(candidates) == 1
@@ -227,6 +261,7 @@ async def test_compile_chunk_validates_quotes_and_normalizes_whitespace() -> Non
     prompt = "\n".join(message["content"] for message in llm.messages[0])
     assert "Refund Policy" in prompt
     assert "policy" in prompt
+    assert "Existing rules from the previous version" not in prompt
 
 
 # --- document ingestion ----------------------------------------------------
@@ -260,7 +295,6 @@ async def test_ingest_document_creates_cited_procedures_and_is_recallable() -> N
         kind=DocumentKind.POLICY,
     )
     assert result.status == "ingested"
-    assert result.version == 1
     assert result.document_key == "refund-policy"
     assert len(result.created) == 1
 
@@ -280,7 +314,6 @@ async def test_ingest_document_creates_cited_procedures_and_is_recallable() -> N
     assert item.chunk_id == chunks[0].id
     assert item.quote is not None and item.quote in chunks[0].text
     assert item.document_title == "Refund Policy"
-    assert item.document_version == 1
     assert item.section == "Refunds"
 
     hits = await engine.recall(SCOPE, "refund request")
@@ -316,7 +349,6 @@ async def test_schedule_document_returns_before_processing_and_runs_in_backgroun
         kind=DocumentKind.POLICY,
     )
     assert result.status == "scheduled"
-    assert result.version == 1
     assert llm.calls == []
     staged_doc = await engine.get_document(SCOPE, result.document_id)
     assert staged_doc is not None
@@ -335,12 +367,23 @@ async def test_schedule_document_returns_before_processing_and_runs_in_backgroun
     assert document.stats.llm_calls == 1
     assert document.stats.prompt_tokens == 10
     assert document.stats.completion_tokens == 5
-    assert document.stats.total_tokens == 15
+    assert document.stats.embedding_tokens > 0
+    assert document.stats.total_tokens == 15 + document.stats.embedding_tokens
     assert document.stats.embedding_calls == 1
     assert document.stats.embedded_texts == 1
     assert document.stats.duration_seconds >= 0.0
     records = await engine.list_memories(SCOPE)
     assert len(records) == 1
+    llm.enqueue(
+        compiled(procedure(
+            trigger="customer requests a refund over $500",
+            lesson="require manager approval before approving the refund",
+            quote="Refunds over $500 require manager approval.",
+            rule_key="refund-approval",
+            section="Refunds",
+        )),
+        noop(records[0].id),
+    )
     summaries = await engine.list_documents(SCOPE)
     assert summaries[0].status == "ready"
     assert summaries[0].rule_count == 1
@@ -349,11 +392,148 @@ async def test_schedule_document_returns_before_processing_and_runs_in_backgroun
     again = await engine.schedule_document(
         SCOPE, title="Refund Policy", text=text, document_key="refund-policy"
     )
-    assert again.status == "unchanged"
+    assert again.status == "scheduled"
+    assert again.document_id != result.document_id
+    await engine.wait_for_documents()
+    assert len(await engine.list_documents(SCOPE)) == 2
+    repeated = await engine.get_document(SCOPE, again.document_id)
+    assert repeated is not None and repeated.status == "ready"
+    assert repeated.stats is not None and repeated.stats.llm_calls == 2
     await engine.close()
 
 
-async def test_background_document_failure_is_recorded_and_retry_creates_new_version() -> None:
+async def test_background_documents_are_limited_to_ten_concurrent_tasks() -> None:
+    gate = asyncio.Event()
+    all_started = asyncio.Event()
+    active = 0
+    max_active = 0
+
+    class BlockingEmptyLLM:
+        async def extract[T: BaseModel](
+            self,
+            *,
+            messages: Sequence[Mapping[str, str]],
+            response_model: type[T],
+            max_completion_tokens: int | None = None,
+        ) -> T:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            if active == 10:
+                all_started.set()
+            await gate.wait()
+            active -= 1
+            return compiled()  # type: ignore[return-value]
+
+    engine = make_engine(llm=BlockingEmptyLLM(), mapping={})
+    scheduled = []
+    for index in range(12):
+        scheduled.append(
+            await engine.schedule_document(
+                SCOPE,
+                title=f"Doc {index}",
+                text=f"Rule {index} applies.",
+                document_key=f"doc-{index}",
+            )
+        )
+
+    await asyncio.wait_for(all_started.wait(), timeout=2)
+    await asyncio.sleep(0)
+    assert max_active == 10
+    assert len(engine._document_tasks) == 12
+
+    gate.set()
+    await engine.wait_for_documents()
+    assert max_active == 10
+    for item in scheduled:
+        document = await engine.get_document(SCOPE, item.document_id)
+        assert document is not None and document.status == "ready"
+    await engine.close()
+
+
+async def test_forget_document_cancels_inflight_processing() -> None:
+    started = asyncio.Event()
+
+    class BlockingLLM:
+        async def extract[T: BaseModel](
+            self,
+            *,
+            messages: Sequence[Mapping[str, str]],
+            response_model: type[T],
+            max_completion_tokens: int | None = None,
+        ) -> T:
+            started.set()
+            await asyncio.sleep(60)
+            return compiled()  # type: ignore[return-value]
+
+    engine = make_engine(llm=BlockingLLM(), mapping={})
+    scheduled = await engine.schedule_document(
+        SCOPE, title="Doc", text="Rule A applies.", document_key="doc"
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert scheduled.document_id in engine._document_tasks
+
+    forgotten = await engine.forget_document(SCOPE, scheduled.document_id)
+    assert forgotten.memories_deleted == 0
+    assert forgotten.evidence_removed == 0
+    assert await engine.get_document(SCOPE, scheduled.document_id) is None
+    assert scheduled.document_id not in engine._document_tasks
+    assert await engine._require_documents().list_evidence([]) == []
+    assert await engine.list_documents(SCOPE) == []
+    assert await engine.list_memories(SCOPE) == []
+    await engine.close()
+
+
+async def test_worker_aborts_if_document_is_deleted_mid_processing() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    llm = SequenceLLM(
+        [
+            compiled(
+                procedure(
+                    trigger="trigger a",
+                    lesson="do A",
+                    quote="Rule A applies.",
+                    rule_key="rule-a",
+                )
+            )
+        ]
+    )
+
+    class PausingLLM(SequenceLLM):
+        async def extract[T: BaseModel](
+            self,
+            *,
+            messages: Sequence[Mapping[str, str]],
+            response_model: type[T],
+            max_completion_tokens: int | None = None,
+        ) -> T:
+            started.set()
+            await release.wait()
+            return await super().extract(
+                messages=messages,
+                response_model=response_model,
+                max_completion_tokens=max_completion_tokens,
+            )
+
+    pausing = PausingLLM(llm._responses)
+    engine = make_engine(llm=pausing, mapping={"trigger a": 0})
+    scheduled = await engine.schedule_document(
+        SCOPE, title="Doc", text="Rule A applies.", document_key="doc"
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    documents = engine._require_documents()
+    await documents.delete_document(scheduled.document_id)
+    release.set()
+    await engine.wait_for_documents()
+
+    assert await engine.list_memories(SCOPE) == []
+    assert await documents.list_evidence([]) == []
+    await engine.close()
+
+
+async def test_background_document_failure_and_reupload_create_independent_sources() -> None:
     llm = SequenceLLM()
     engine = make_engine(
         llm=llm,
@@ -386,7 +566,7 @@ async def test_background_document_failure_is_recorded_and_retry_creates_new_ver
         SCOPE, title="Refund Policy", text=text, document_key="refund-policy"
     )
     assert retry.status == "ingested"
-    assert retry.version == 2
+    assert retry.document_id != scheduled.document_id
     ready = await engine.get_document(SCOPE, retry.document_id)
     assert ready is not None
     assert ready.status == "ready"
@@ -396,13 +576,11 @@ async def test_background_document_failure_is_recorded_and_retry_creates_new_ver
 async def test_resume_pending_document_processes_it_and_marks_interrupted_failed() -> None:
     store = InMemoryStore()
     pending_text = "Rule A applies to trigger a."
-    pending = DocumentVersion(
+    pending = DocumentSource(
         scope=SCOPE,
         document_key="pending-doc",
         title="Pending",
         kind=DocumentKind.SOP,
-        version=1,
-        content_hash=content_hash(normalize_document_text(pending_text)),
         ingested_at=NOW,
         status="pending",
     )
@@ -417,13 +595,11 @@ async def test_resume_pending_document_processes_it_and_marks_interrupted_failed
             )
         ],
     )
-    interrupted = DocumentVersion(
+    interrupted = DocumentSource(
         scope=SCOPE,
         document_key="interrupted-doc",
         title="Interrupted",
         kind=DocumentKind.SOP,
-        version=1,
-        content_hash=content_hash("interrupted"),
         ingested_at=NOW,
         status="processing",
     )
@@ -457,7 +633,7 @@ async def test_resume_pending_document_processes_it_and_marks_interrupted_failed
     await engine.close()
 
 
-async def test_identical_document_is_unchanged_and_writes_nothing() -> None:
+async def test_identical_upload_is_independent_and_reconciles_to_existing_memory() -> None:
     llm = SequenceLLM()
     engine = make_engine(llm=llm, mapping={"trigger a": 0})
     text = "## Rules\nRule A applies to trigger a."
@@ -467,246 +643,153 @@ async def test_identical_document_is_unchanged_and_writes_nothing() -> None:
         )
     )
     first = await engine.ingest_document(SCOPE, title="Doc", text=text, document_key="doc")
-    calls_after_first = len(llm.calls)
-    documents_before = await engine.list_documents(SCOPE)
-
+    first_memory_id = first.created[0]
+    llm.enqueue(
+        compiled(
+            procedure(trigger="trigger a", lesson="do A", quote="Rule A applies", rule_key="a")
+        ),
+        noop(first_memory_id),
+    )
     second = await engine.ingest_document(SCOPE, title="Doc", text=text, document_key="doc")
     assert first.status == "ingested"
-    assert second.status == "unchanged"
-    assert second.version == 1
-    assert second.document_id == first.document_id
-    assert len(llm.calls) == calls_after_first
-    assert await engine.list_documents(SCOPE) == documents_before
+    assert second.status == "ingested"
+    assert second.document_id != first.document_id
+    assert len(await engine.list_documents(SCOPE)) == 2
+    memories = await engine.list_memories(SCOPE)
+    assert len(memories) == 1
+    evidence = await engine._require_documents().list_evidence([memories[0].id])
+    assert {item.document_id for item in evidence} == {first.document_id, second.document_id}
 
 
-async def test_v2_noop_supersedes_and_retires_rules() -> None:
-    mapping = {
-        "trigger a": 0,
-        "trigger b": 1,
-        "trigger c": 2,
-        "ask about a": 0,
-        "ask about b": 1,
+async def test_independent_source_reconciles_similar_rules_without_retiring_omissions() -> None:
+    mapping = {"trigger a": 0, "trigger b": 1, "trigger c": 2, "ask about a": 0}
+    llm = SequenceLLM()
+    engine = make_engine(llm=llm, mapping=mapping)
+    llm.enqueue(
+        compiled(
+            procedure(trigger="trigger a", lesson="do A", quote="Rule A applies."),
+            procedure(trigger="trigger b", lesson="do B old", quote="Rule B is old."),
+            procedure(trigger="trigger c", lesson="do C", quote="Rule C applies."),
+        )
+    )
+    first = await engine.ingest_document(
+        SCOPE, title="Handbook", text="Rule A applies.\n\nRule B is old.\n\nRule C applies.",
+        document_key="handbook",
+    )
+    old_a, old_b, old_c = first.created
+
+    llm.enqueue(
+        compiled(
+            procedure(trigger="trigger a", lesson="do A", quote="Rule A applies."),
+            procedure(trigger="trigger b", lesson="do B new", quote="Rule B is new."),
+        ),
+        ReconciliationPlan(
+            decisions=[
+                ReconciliationDecision(
+                    candidate_index=0,
+                    action=ReconciliationAction.NOOP,
+                    target_id=old_a,
+                ),
+                ReconciliationDecision(
+                    candidate_index=1,
+                    action=ReconciliationAction.SUPERSEDE,
+                    target_id=old_b,
+                ),
+            ]
+        ),
+    )
+    second = await engine.ingest_document(
+        SCOPE, title="Handbook", text="Rule A applies.\n\nRule B is new.",
+        document_key="handbook",
+    )
+
+    assert second.document_id != first.document_id
+    assert second.unchanged == [old_a]
+    assert second.superseded == [old_b]
+    assert second.stats is not None and second.stats.llm_calls == 2
+    assert (await engine._store.get(old_c)).status == MemoryStatus.ACTIVE
+    assert len(await engine.list_documents(SCOPE)) == 2
+    active_a_evidence = await engine._require_documents().list_evidence([old_a])
+    assert {item.document_id for item in active_a_evidence} == {
+        first.document_id,
+        second.document_id,
     }
-    llm = SequenceLLM()
-    engine = make_engine(llm=llm, mapping=mapping)
-    v1_text = (
-        "Rule A applies to trigger a.\n\n"
-        "Rule B is old for trigger b.\n\n"
-        "Rule C applies to trigger c."
-    )
-    llm.enqueue(
-        compiled(
-            procedure(
-                trigger="trigger a",
-                lesson="do A",
-                quote="Rule A applies to trigger a.",
-                rule_key="rule-a",
-                section="A",
-            ),
-            procedure(
-                trigger="trigger b",
-                lesson="do B old",
-                quote="Rule B is old for trigger b.",
-                rule_key="rule-b",
-                section="B",
-            ),
-            procedure(
-                trigger="trigger c",
-                lesson="do C",
-                quote="Rule C applies to trigger c.",
-                rule_key="rule-c",
-                section="C",
-            ),
-        )
-    )
-    v1 = await engine.ingest_document(
-        SCOPE, title="Handbook", text=v1_text, document_key="handbook"
-    )
-    assert len(v1.created) == 3
-    records_v1 = {record.rule_key: record for record in await engine.list_memories(SCOPE)}
-    old_a = records_v1["rule-a"]
-    old_b = records_v1["rule-b"]
-    old_c = records_v1["rule-c"]
-
-    v2_text = (
-        "Rule A applies to trigger a.\n\n"
-        "Rule B is new for trigger b."
-    )
-    llm.enqueue(
-        compiled(
-            procedure(
-                trigger="trigger a",
-                lesson="do A",
-                quote="Rule A applies to trigger a.",
-                rule_key="rule-a",
-                section="A",
-            ),
-            procedure(
-                trigger="trigger b",
-                lesson="do B new",
-                quote="Rule B is new for trigger b.",
-                rule_key="rule-b",
-                section="B",
-            ),
-        )
-    )
-    v2 = await engine.ingest_document(
-        SCOPE, title="Handbook", text=v2_text, document_key="handbook"
-    )
-    assert v2.version == 2
-    assert v2.status == "ingested"
-    assert v2.unchanged == [old_a.id]
-    assert len(v2.created) == 1
-    assert v2.superseded == [old_b.id]
-    assert v2.retired == [old_c.id]
-
-    documents = engine._require_documents()
-    records_v2 = await engine.list_memories(SCOPE)
-    active_by_key = {record.rule_key: record for record in records_v2}
-    assert set(active_by_key) == {"rule-a", "rule-b"}
-    assert active_by_key["rule-a"].id == old_a.id
-    assert active_by_key["rule-b"].lesson == "do B new"
-    new_b_id = active_by_key["rule-b"].id
-    assert new_b_id != old_b.id
-
-    old_b_stored = await engine._store.get(old_b.id)
-    assert old_b_stored is not None
-    assert old_b_stored.status == MemoryStatus.SUPERSEDED
-    assert any(
-        link.type.value == "superseded_by" and link.memory_id == new_b_id
-        for link in old_b_stored.links
-    )
-    old_c_stored = await engine._store.get(old_c.id)
-    assert old_c_stored is not None
-    assert old_c_stored.status == MemoryStatus.RETIRED
-    assert old_c_stored.retirement_reason == "no_active_supporting_evidence"
-
-    old_a_evidence = await documents.list_evidence([old_a.id], active_only=False)
-    assert sorted(item.active for item in old_a_evidence) == [False, True]
-    assert {item.document_version for item in old_a_evidence if item.active} == {2}
-    new_b_evidence = await documents.list_evidence([new_b_id])
-    assert len(new_b_evidence) == 1
-    assert new_b_evidence[0].document_version == 2
-    assert new_b_evidence[0].quote == "Rule B is new for trigger b."
-    assert await documents.list_evidence([old_c.id]) == []
-
-    hits = await engine.recall(SCOPE, "ask about b")
-    hit_ids = [hit.record.id for hit in hits]
-    assert new_b_id in hit_ids
-    assert old_b.id not in hit_ids
-    assert old_c.id not in hit_ids
-    assert all("do B old" not in hit.record.lesson for hit in hits)
-
-    summaries = await engine.list_documents(SCOPE)
-    assert len(summaries) == 1
-    assert summaries[0].document_id == v2.document_id
-    assert summaries[0].version == 2
-    assert summaries[0].rule_count == 2
 
 
-async def test_e2e_refund_policy_v1_to_v2_citations() -> None:
+async def test_repeated_policy_source_uses_normal_reconciliation_and_citations() -> None:
     trigger = "customer requests a refund"
-    mapping = {trigger: 0, "refund request": 0}
     llm = SequenceLLM()
-    engine = make_engine(llm=llm, mapping=mapping)
-    v1_quote = "Refunds over $500 require manager approval."
+    engine = make_engine(llm=llm, mapping={trigger: 0, "refund request": 0})
+    first_quote = "Refunds over $500 require manager approval."
+    llm.enqueue(compiled(procedure(
+        trigger=trigger,
+        lesson="require manager approval for refunds over $500",
+        quote=first_quote,
+        section="Refunds",
+    )))
+    first = await engine.ingest_document(
+        SCOPE, title="Refund Policy", text=f"## Refunds\n{first_quote}",
+        document_key="refund-policy", kind=DocumentKind.POLICY,
+    )
+
+    second_quote = "Refunds over $1000 require manager approval."
     llm.enqueue(
-        compiled(
-            procedure(
-                trigger=trigger,
-                lesson="require manager approval for refunds over $500",
-                quote=v1_quote,
-                rule_key="refund-approval",
-                section="Refunds",
-            )
-        )
+        compiled(procedure(
+            trigger=trigger,
+            lesson="require manager approval for refunds over $1000",
+            quote=second_quote,
+            section="Refunds",
+        )),
+        ReconciliationPlan(decisions=[ReconciliationDecision(
+            candidate_index=0,
+            action=ReconciliationAction.SUPERSEDE,
+            target_id=first.created[0],
+        )]),
     )
-    v1 = await engine.ingest_document(
+    second = await engine.ingest_document(
+        SCOPE, title="Refund Policy", text=f"## Refunds\n{second_quote}",
+        document_key="refund-policy", kind=DocumentKind.POLICY,
+    )
+
+    assert second.document_id != first.document_id
+    assert second.superseded == first.created
+    hits = await engine.recall(SCOPE, "refund request")
+    assert len(hits) == 1
+    assert hits[0].record.id == second.created[0]
+    xml = format_recall(hits)
+    assert 'document="Refund Policy"' in xml
+    assert "$1000" in xml
+    assert 'version=' not in xml
+    markdown = format_recall(hits, style="markdown")
+    assert "Refund Policy §Refunds" in markdown
+    assert "(v" not in markdown
+    # Both independent source records remain available for provenance.
+    assert await engine.read_source(
         SCOPE,
-        title="Refund Policy",
-        text=f"## Refunds\n{v1_quote}",
-        document_key="refund-policy",
-        kind=DocumentKind.POLICY,
-    )
-    hits_v1 = await engine.recall(SCOPE, "refund request")
-    assert len(hits_v1) == 1
-    xml_v1 = format_recall(hits_v1)
-    assert 'document="Refund Policy"' in xml_v1
-    assert 'version="1"' in xml_v1
-    assert "$500" in xml_v1
-
-    v2_quote = "Refunds over $1000 require manager approval."
-    llm.enqueue(
-        compiled(
-            procedure(
-                trigger=trigger,
-                lesson="require manager approval for refunds over $1000",
-                quote=v2_quote,
-                rule_key="refund-approval",
-                section="Refunds",
-            )
-        )
-    )
-    v2 = await engine.ingest_document(
-        SCOPE,
-        title="Refund Policy",
-        text=f"## Refunds\n{v2_quote}",
-        document_key="refund-policy",
-        kind=DocumentKind.POLICY,
-    )
-    assert v2.superseded == v1.created
-    assert len(v2.created) == 1
-    hits_v2 = await engine.recall(SCOPE, "refund request")
-    assert len(hits_v2) == 1
-    assert hits_v2[0].record.id == v2.created[0]
-    xml_v2 = format_recall(hits_v2)
-    assert "$1000" in xml_v2
-    assert "$500" not in xml_v2
-    assert 'version="2"' in xml_v2
-    markdown_v2 = format_recall(hits_v2, style="markdown")
-    assert "Refund Policy §Refunds (v2)" in markdown_v2
+        first.document_id,
+        (await engine.list_document_chunks(SCOPE, first.document_id))[0].id,
+    ) is not None
 
 
-async def test_empty_v2_withdraws_all_old_evidence_and_retires_rules() -> None:
+async def test_empty_independent_source_does_not_retire_existing_memories() -> None:
     llm = SequenceLLM()
     engine = make_engine(llm=llm, mapping={"trigger a": 0})
-    llm.enqueue(
-        compiled(
-            procedure(
-                trigger="trigger a",
-                lesson="do A",
-                quote="Rule A applies to trigger a.",
-                rule_key="rule-a",
-            )
-        )
+    llm.enqueue(compiled(procedure(
+        trigger="trigger a", lesson="do A", quote="Rule A applies to trigger a."
+    )))
+    first = await engine.ingest_document(
+        SCOPE, title="Doc", text="## A\nRule A applies to trigger a.", document_key="doc"
     )
-    v1 = await engine.ingest_document(
-        SCOPE,
-        title="Doc",
-        text="## A\nRule A applies to trigger a.",
-        document_key="doc",
-    )
-    record_id = v1.created[0]
-
     llm.enqueue(compiled())
-    v2 = await engine.ingest_document(
-        SCOPE,
-        title="Doc",
-        text="## Archive\nThis document no longer contains procedures.",
-        document_key="doc",
+    second = await engine.ingest_document(
+        SCOPE, title="Doc", text="## Archive\nNo procedures here.", document_key="doc"
     )
-    assert v2.version == 2
-    assert v2.status == "empty"
-    assert v2.retired == [record_id]
-    record = await engine._store.get(record_id)
-    assert record is not None
-    assert record.status == MemoryStatus.RETIRED
-    assert record.retirement_reason == "no_active_supporting_evidence"
-    evidence = await engine._require_documents().list_evidence([record_id], active_only=False)
-    assert len(evidence) == 1
-    assert evidence[0].active is False
-    assert evidence[0].withdrawn_at is not None
-    assert await engine.recall(SCOPE, "trigger a") == []
+    assert second.status == "empty"
+    record = await engine._store.get(first.created[0])
+    assert record is not None and record.status == MemoryStatus.ACTIVE
+    evidence = await engine._require_documents().list_evidence([record.id])
+    assert [item.document_id for item in evidence] == [first.document_id]
+    assert len(await engine.list_documents(SCOPE)) == 2
 
 
 async def test_document_with_different_key_is_independent() -> None:
@@ -745,13 +828,12 @@ async def test_document_with_different_key_is_independent() -> None:
         document_key="doc-two",
     )
     assert first.document_key != second.document_key
-    assert second.version == 1
     documents = engine._require_documents()
     assert len(await documents.list_evidence(first.created)) == 1
     assert len(await engine.list_memories(SCOPE)) == 2
 
 
-async def test_document_retirement_keeps_manual_and_legacy_support() -> None:
+async def test_document_reconciliation_adds_evidence_to_manual_memory() -> None:
     llm = SequenceLLM()
     engine = make_engine(llm=llm, mapping={"trigger a": 0})
     manual_ids = await engine.import_memories(SCOPE, [("trigger a", "manual lesson")])
@@ -781,24 +863,12 @@ async def test_document_retirement_keeps_manual_and_legacy_support() -> None:
     }
     assert active_origins == {"manual", "document"}
 
-    llm.enqueue(compiled())
-    v2 = await engine.ingest_document(
-        SCOPE,
-        title="Doc",
-        text="No more procedures.",
-        document_key="doc",
-    )
-    assert v2.retired == []
     manual = await engine._store.get(manual_id)
     assert manual is not None
     assert manual.status == MemoryStatus.ACTIVE
-    active_origins = {
-        item.origin_kind for item in await documents.list_evidence([manual_id])
-    }
-    assert active_origins == {"manual"}
 
 
-async def test_document_retirement_keeps_legacy_memory_without_evidence() -> None:
+async def test_document_reconciliation_adds_evidence_to_legacy_memory() -> None:
     store = InMemoryStore()
     legacy = WisdomRecord(
         scope=SCOPE,
@@ -838,14 +908,6 @@ async def test_document_retirement_keeps_legacy_memory_without_evidence() -> Non
     evidence = await engine._require_documents().list_evidence([legacy.id])
     assert {item.origin_kind for item in evidence} == {"legacy", "document"}
 
-    llm.enqueue(compiled())
-    v2 = await engine.ingest_document(
-        SCOPE,
-        title="Doc",
-        text="No procedures.",
-        document_key="doc",
-    )
-    assert v2.retired == []
     stored = await store.get(legacy.id)
     assert stored is not None
     assert stored.status == MemoryStatus.ACTIVE
@@ -930,15 +992,9 @@ async def test_two_documents_share_support_and_removing_one_keeps_rule() -> None
     assert doc_b.unchanged == [record_id]
     assert len(await documents.list_evidence([record_id])) == 2
 
-    # v2 of doc B has no rules: only doc B's evidence is withdrawn.
-    llm.enqueue(compiled())
-    doc_b_v2 = await engine.ingest_document(
-        SCOPE,
-        title="Doc B",
-        text="No procedures remain.",
-        document_key="doc-b",
-    )
-    assert doc_b_v2.retired == []
+    # Removing one independent source preserves the memory supported by the other.
+    forgotten_b = await engine.forget_document(SCOPE, doc_b.document_id)
+    assert forgotten_b.memories_deleted == 0
     record = await engine._store.get(record_id)
     assert record is not None
     assert record.status == MemoryStatus.ACTIVE
@@ -1100,13 +1156,11 @@ async def _exercise_document_store(store: InMemoryStore | SQLiteStore) -> None:
         updated_at=NOW,
     )
     await store.add(record, [1.0, 0.0])
-    document = DocumentVersion(
+    document = DocumentSource(
         scope=scope,
         document_key="doc",
         title="Doc",
         kind=DocumentKind.SOP,
-        version=1,
-        content_hash="hash-1",
         ingested_at=NOW,
     )
     chunks = [
@@ -1115,11 +1169,16 @@ async def _exercise_document_store(store: InMemoryStore | SQLiteStore) -> None:
     ]
     await store.add_document(document, chunks)
     assert await store.get_document(document.id) == document
-    assert await store.latest_document(scope, "doc") == document
-    assert await store.latest_document(OTHER_SCOPE, "doc") is None
-    assert await store.find_document_by_hash(scope, "doc", "hash-1") == document
-    assert await store.find_document_by_hash(scope, "doc", "missing") is None
     assert await store.list_documents(scope) == [document]
+    repeated = DocumentSource(
+        scope=scope,
+        document_key="doc",
+        title="Doc repeat",
+        kind=DocumentKind.SOP,
+        ingested_at=NOW,
+    )
+    await store.add_document(repeated, [])
+    assert {item.id for item in await store.list_documents(scope)} == {document.id, repeated.id}
     stored_chunks = await store.list_chunks(document.id)
     assert [chunk.ordinal for chunk in stored_chunks] == [0, 1]
     assert await store.get_chunk(stored_chunks[0].id) == stored_chunks[0]
@@ -1133,7 +1192,6 @@ async def _exercise_document_store(store: InMemoryStore | SQLiteStore) -> None:
         quote="first",
         section="A",
         document_title="Doc",
-        document_version=1,
         created_at=NOW,
     )
     await store.attach_evidence(evidence)
@@ -1154,14 +1212,6 @@ async def _exercise_document_store(store: InMemoryStore | SQLiteStore) -> None:
 
     from_document = await store.memories_from_document(document.id)
     assert [item.id for item in from_document] == [record.id]
-    affected = await store.withdraw_document_evidence(document.id)
-    assert affected == [record.id]
-    assert await store.memories_from_document(document.id) == []
-    all_evidence = await store.list_evidence([record.id], active_only=False)
-    doc_row = next(item for item in all_evidence if item.origin_kind == "document")
-    assert doc_row.active is False
-    assert doc_row.withdrawn_at is not None
-
     affected_ids, removed = await store.delete_document_evidence(document.id)
     assert affected_ids == [record.id]
     assert removed == 1
@@ -1193,17 +1243,15 @@ async def test_document_store_behavior_sqlite(tmp_path: Path) -> None:
 async def test_document_store_scope_isolation_sqlite(tmp_path: Path, scope: Scope) -> None:
     store = SQLiteStore(tmp_path / "scoped.db", embedding_model="m1", dimensions=2)
     try:
-        document = DocumentVersion(
+        document = DocumentSource(
             scope=scope,
             document_key="doc",
             title="Doc",
             kind=DocumentKind.SOP,
-            version=1,
-            content_hash="hash",
             ingested_at=NOW,
         )
         await store.add_document(document, [])
         other = OTHER_SCOPE if scope == SCOPE else SCOPE
-        assert await store.latest_document(other, "doc") is None
+        assert await store.list_documents(other) == []
     finally:
         await store.close()

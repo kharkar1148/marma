@@ -14,6 +14,11 @@ _USAGE_SINK: ContextVar[DocumentProcessingStats | None] = ContextVar(
 )
 
 
+def usage_sink_active() -> bool:
+    """Whether the current operation is tracking document token usage."""
+    return _USAGE_SINK.get() is not None
+
+
 def set_usage_sink(stats: DocumentProcessingStats) -> Token[DocumentProcessingStats | None]:
     return _USAGE_SINK.set(stats)
 
@@ -35,3 +40,13 @@ def record_llm_usage(
     sink.prompt_tokens += prompt_tokens
     sink.completion_tokens += completion_tokens
     sink.total_tokens += total_tokens or (prompt_tokens + completion_tokens)
+
+
+def record_embedding_usage(*, prompt_tokens: int = 0, total_tokens: int = 0) -> None:
+    """Add embedding input-token usage to the active document budget."""
+    sink = _USAGE_SINK.get()
+    if sink is None:
+        return
+    used = total_tokens or prompt_tokens
+    sink.embedding_tokens += used
+    sink.total_tokens += used

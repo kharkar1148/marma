@@ -63,7 +63,6 @@ def document_hit(*, active: bool = True) -> RecallHit:
         quote="Refunds over $500 require manager approval.",
         section="Refunds",
         document_title="Refund Policy",
-        document_version=2,
         active=active,
         created_at=NOW,
     )
@@ -73,7 +72,7 @@ def document_hit(*, active: bool = True) -> RecallHit:
 def test_xml_includes_document_citations() -> None:
     output = format_recall([document_hit()])
     assert (
-        '<source document="Refund Policy" section="Refunds" version="2" '
+        '<source document="Refund Policy" section="Refunds" '
         'document_id="doc-1" chunk_id="chunk-1">'
         "Refunds over $500 require manager approval.</source>"
     ) in output
@@ -83,7 +82,7 @@ def test_markdown_includes_document_citations() -> None:
     output = format_recall([document_hit()], style="markdown")
     assert (
         "- When customer asks for a refund over $500: require manager approval"
-        " — *Refund Policy §Refunds (v2)*"
+        " — *Refund Policy §Refunds*"
     ) in output
 
 

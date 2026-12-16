@@ -37,7 +37,6 @@ def _xml(hits: Sequence[RecallHit]) -> str:
             ]
             if evidence.section:
                 attributes.append(f"section={quoteattr(evidence.section)}")
-            attributes.append(f"version=\"{evidence.document_version or 0}\"")
             attributes.append(f"document_id={quoteattr(evidence.document_id or '')}")
             if evidence.chunk_id:
                 attributes.append(f"chunk_id={quoteattr(evidence.chunk_id)}")
@@ -56,9 +55,8 @@ def _markdown(hits: Sequence[RecallHit]) -> str:
         citations: list[str] = []
         for evidence in _document_evidence(hit.evidence):
             title = evidence.document_title or evidence.document_id or "source"
-            version = evidence.document_version or 0
             location = f" §{evidence.section}" if evidence.section else ""
-            citations.append(f"{title}{location} (v{version})")
+            citations.append(f"{title}{location}")
         if citations:
             line += f" — *{'; '.join(citations)}*"
         lines.append(line)

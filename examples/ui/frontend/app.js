@@ -114,6 +114,30 @@ function saveScope() {
   updateScopeSummary();
 }
 
+let scopeRefreshTimer = null;
+
+function scheduleScopeRefresh() {
+  if (scopeRefreshTimer) window.clearTimeout(scopeRefreshTimer);
+  scopeRefreshTimer = window.setTimeout(async () => {
+    scopeRefreshTimer = null;
+    for (const selector of [
+      "#remember-result",
+      "#document-result",
+      "#document-qa-result",
+      "#recall-result",
+      "#advise-result",
+      "#event-result",
+      "#maintenance-result",
+    ]) {
+      $(selector)?.replaceChildren();
+    }
+    await Promise.allSettled([
+      refreshDocuments(),
+      refreshMemories(),
+    ]);
+  }, 500);
+}
+
 function updateScopeSummary() {
   const scope = getScope();
   const parts = [scope.tenant_id, scope.user_id, scope.app_id, scope.namespace].filter(Boolean);
@@ -133,11 +157,15 @@ function loadScope() {
   const saved = readSavedScope();
   fillScope({ ...DEFAULT_SCOPE, ...saved });
   for (const input of $$(".scope-card input")) {
-    input.addEventListener("input", saveScope);
+    input.addEventListener("input", () => {
+      saveScope();
+      scheduleScopeRefresh();
+    });
   }
   $("#reset-scope")?.addEventListener("click", () => {
     fillScope(DEFAULT_SCOPE);
     saveScope();
+    scheduleScopeRefresh();
     showToast("Scope reset to defaults.", "success");
   });
 }
@@ -327,7 +355,6 @@ function documentCitations(evidence) {
       const label = [
         item.document_title || item.document_id || "source",
         item.section ? `§${item.section}` : null,
-        item.document_version ? `v${item.document_version}` : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -532,10 +559,9 @@ function renderIngestResult(data, title = "Saved to memory") {
   }
 
   const added = data.added?.length ?? 0;
-  const updated = data.updated?.length ?? 0;
   const superseded = data.superseded?.length ?? 0;
   const unchanged = data.unchanged?.length ?? 0;
-  const total = added + updated + superseded + unchanged;
+  const total = added + superseded + unchanged;
 
   container.append(
     el(
@@ -556,7 +582,6 @@ function renderIngestResult(data, title = "Saved to memory") {
       ),
       statGrid([
         ["added", added],
-        ["updated", updated],
         ["superseded", superseded],
         ["unchanged", unchanged],
       ]),
@@ -569,19 +594,14 @@ function renderDocumentIngestResult(data) {
   container.replaceChildren();
 
   const created = data.created?.length ?? 0;
-  const updated = data.updated?.length ?? 0;
   const superseded = data.superseded?.length ?? 0;
-  const retired = data.retired?.length ?? 0;
   const unchanged = data.unchanged?.length ?? 0;
   const status = humanize(data.status || "");
-  let heading = "Document ingested";
-  let note = "The document was versioned and compiled into cited procedures.";
-  if (data.status === "unchanged") {
-    heading = "Document unchanged";
-    note = "This content matches the latest version, so nothing was reprocessed.";
-  } else if (data.status === "empty") {
+  let heading = "Document source stored";
+  let note = "This independent source was compiled into cited procedures.";
+  if (data.status === "empty") {
     heading = "Document stored";
-    note = "No actionable procedures were extracted from this version.";
+    note = "No actionable procedures were extracted from this source.";
   } else if (data.status === "scheduled") {
     heading = "Document scheduled";
     note = "Processing runs in the background. The document list updates as it progresses.";
@@ -600,15 +620,13 @@ function renderDocumentIngestResult(data) {
           el("h2", { text: heading }),
           el("p", {
             class: "muted small",
-            text: `${data.document_key} v${data.version} · ${status} — ${note}`,
+            text: `${data.document_key} · ${status} — ${note}`,
           }),
         ),
       ),
       statGrid([
         ["created", created],
-        ["updated", updated],
         ["superseded", superseded],
-        ["retired", retired],
         ["unchanged", unchanged],
       ]),
     ),
@@ -670,11 +688,13 @@ function renderMaintenanceResult(kind, data) {
 
 function formatDocumentStats(stats) {
   const tokens = Number(stats.total_tokens) || 0;
+  const estimated = stats.token_usage_estimated ? "estimated " : "";
   return (
     `${stats.chunks_processed}/${stats.chunks_total} chunks · ` +
     `${stats.procedures_extracted} procedures · ` +
     `${stats.llm_calls} LLM calls · ` +
-    `${tokens.toLocaleString()} tokens · ` +
+    `${estimated}${tokens.toLocaleString()} tokens · ` +
+    `${Number(stats.embedding_tokens || 0).toLocaleString()} embedding tokens · ` +
     `${Number(stats.duration_seconds).toFixed(2)}s`
   );
 }
@@ -688,7 +708,6 @@ function renderDocumentDetail(payload) {
     el(
       "div",
       { class: "meta" },
-      el("span", { class: "badge", text: `v${document.version}` }),
       el("span", { class: "badge", text: humanize(document.kind) }),
       el("span", { class: "badge", text: `${chunks.length} ${chunkNoun}` }),
       el("span", { class: "badge", text: `${memories.length} ${ruleNoun}` }),
@@ -753,7 +772,6 @@ function documentItem(doc) {
         "div",
         { class: "doc-title" },
         el("strong", { text: doc.title }),
-        el("span", { class: "badge", text: `v${doc.version}` }),
         doc.status && doc.status !== "ready"
           ? el("span", {
               class: "badge",
@@ -994,10 +1012,13 @@ function applyMemoryFilters() {
   const rows = allMemories.filter((row) => memoryMatches(row, filters));
 
   if (countLabel) {
-    const tenant = getScope().tenant_id;
+    const scope = getScope();
+    const scopeLabel = [scope.tenant_id, scope.user_id, scope.app_id, scope.namespace]
+      .filter(Boolean)
+      .join(" / ");
     const noun = rows.length === 1 ? "memory" : "memories";
     const filtered = rows.length === allMemories.length ? "" : ` of ${allMemories.length}`;
-    countLabel.textContent = `Showing ${rows.length}${filtered} ${noun} for “${tenant}”.`;
+    countLabel.textContent = `Showing ${rows.length}${filtered} ${noun} for “${scopeLabel}”.`;
   }
 
   container.replaceChildren();
@@ -1053,7 +1074,7 @@ function applyMemoryFilters() {
         "tr",
         {},
         el("td", { class: "cell-scope", "data-label": "Scope", text: scope }),
-        el("td", { "data-label": "Status" }, statusBadge(row.status)),
+        el("td", { class: "cell-status", "data-label": "Status" }, statusBadge(row.status)),
         el("td", { "data-label": "Horizon", text: humanize(row.horizon) }),
         el("td", { class: "cell-trigger", "data-label": "Trigger", text: row.trigger_condition }),
         el("td", { class: "cell-lesson", "data-label": "Lesson", text: row.lesson }),
@@ -1102,14 +1123,14 @@ function deleteButton(row) {
   return button;
 }
 
-async function refreshMemories() {
-  const tenant = encodeURIComponent(getScope().tenant_id);
+async function refreshMemories({ silent = false } = {}) {
   const container = $("#memories-table");
-  container.replaceChildren(loadingCard("Loading memories…"));
+  if (!silent) container.replaceChildren(loadingCard("Loading memories…"));
   try {
-    const rows = await api(`/api/memories?tenant_id=${tenant}`);
+    const rows = await api(`/api/memories?${scopeQuery()}`);
     renderMemories(rows);
   } catch (error) {
+    if (silent) return;
     container.replaceChildren(
       el(
         "div",
@@ -1256,11 +1277,9 @@ function setupForms() {
       const result = await apiForm("/api/documents", data);
       renderDocumentIngestResult(result);
       const message =
-        result.status === "unchanged"
-          ? "Document unchanged."
-          : result.status === "scheduled"
-            ? "Document scheduled for background processing."
-            : "Document ingested.";
+        result.status === "scheduled"
+          ? "Document scheduled for background processing."
+          : "Document source ingested.";
       showToast(message, "success");
       await refreshDocuments();
     });

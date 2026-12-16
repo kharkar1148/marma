@@ -41,6 +41,7 @@ class FakeLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         self.calls.append(response_model)
         self.messages.append(messages)

@@ -1,5 +1,5 @@
 {
-  "case_id": "removed-rule-retires",
+  "case_id": "refund-policy-source",
   "calls": [
     {
       "response_model": "CompiledProcedures",
@@ -15,12 +15,6 @@
             "section": "Refunds"
           }
         ]
-      }
-    },
-    {
-      "response_model": "CompiledProcedures",
-      "response": {
-        "procedures": []
       }
     }
   ]

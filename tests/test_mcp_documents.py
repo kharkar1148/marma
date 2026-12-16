@@ -64,7 +64,7 @@ async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
         )
         ingest_body = ingested.structured_content
         assert ingest_body["status"] == "scheduled"
-        assert ingest_body["version"] == 1
+        assert "version" not in ingest_body
         document_id = ingest_body["document_id"]
 
         await engine.wait_for_documents()
@@ -74,7 +74,7 @@ async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
         assert list_body["count"] == 1
         summary = list_body["documents"][0]
         assert summary["document_key"] == "refund-policy"
-        assert summary["version"] == 1
+        assert "version" not in summary
         assert summary["kind"] == "policy"
         assert summary["status"] == "ready"
         assert summary["rule_count"] == 1
@@ -86,7 +86,7 @@ async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
             contexts = "\n".join(str(item) for item in contexts)
         assert 'document="Refund Policy"' in contexts
         assert 'section="Refunds"' in contexts
-        assert 'version="1"' in contexts
+        assert "version=" not in contexts
         assert QUOTE in contexts
         hit = recall_body["hits"][0]
         assert hit["lesson"] == LESSON

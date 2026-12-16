@@ -39,7 +39,9 @@ class DocumentProcessingStats(BaseModel):
     llm_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    embedding_tokens: int = 0
     total_tokens: int = 0
+    token_usage_estimated: bool = False
     embedding_calls: int = 0
     embedded_texts: int = 0
     duration_seconds: float = 0.0
@@ -112,14 +114,12 @@ class WisdomRecord(BaseModel):
     retirement_reason: str | None = None
 
 
-class DocumentVersion(BaseModel):
+class DocumentSource(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex)
     scope: Scope
     document_key: str
     title: str
     kind: DocumentKind
-    version: int
-    content_hash: str
     source_uri: str | None = None
     effective_at: datetime | None = None
     ingested_at: datetime
@@ -148,7 +148,6 @@ class MemoryEvidence(BaseModel):
     section: str | None = None
     page: int | None = None
     document_title: str | None = None
-    document_version: int | None = None
     active: bool = True
     created_at: datetime
     withdrawn_at: datetime | None = None

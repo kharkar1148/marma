@@ -1,11 +1,10 @@
 """Document ingestion: chunking and procedure compilation.
 
-Documents are versioned sources. The compiler turns passages into procedure
+Each upload is an independent source. The compiler turns passages into procedure
 candidates that cite an exact quote; the engine reconciles them into normal
 memories and records per-memory evidence.
 """
 
-import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -15,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from marma.models import DocumentKind, DocumentProcessingStats, DocumentStatus, WisdomRecord
+from marma.models import DocumentKind, DocumentProcessingStats, DocumentStatus
 from marma.protocols import LLMProvider
 
 MAX_DOCUMENT_CHARS = 2_000_000
@@ -54,12 +53,9 @@ class CompiledProcedures(BaseModel):
 class DocumentIngestResult(BaseModel):
     document_id: str
     document_key: str
-    version: int
-    status: Literal["ingested", "unchanged", "empty", "scheduled"]
+    status: Literal["ingested", "empty", "scheduled"]
     created: list[str] = Field(default_factory=list)
-    updated: list[str] = Field(default_factory=list)
     superseded: list[str] = Field(default_factory=list)
-    retired: list[str] = Field(default_factory=list)
     unchanged: list[str] = Field(default_factory=list)
     stats: DocumentProcessingStats | None = None
 
@@ -69,7 +65,6 @@ class DocumentSummary(BaseModel):
     document_key: str
     title: str
     kind: DocumentKind
-    version: int
     effective_at: datetime | None = None
     ingested_at: datetime
     status: DocumentStatus = "ready"
@@ -95,9 +90,6 @@ Rules:
 - `trigger_condition`: when the procedure applies (short, specific situation).
 - `lesson`: what to do, faithful to the passage. Do not invent facts.
 - `quote`: copy an exact supporting span from the passage verbatim. It must appear in the text.
-- `rule_key`: a lowercase kebab-case stable identifier for the rule
-  (e.g. `refund-approval-threshold`). If the procedure restates or updates one of the
-  existing rules supplied below, reuse that existing rule's exact `rule_key`.
 - `salience`: 0.0-1.0, how important and durable the procedure is.
 - `tags`: up to 3 from the allowed list below, or an empty list.
 - Return no procedures for purely descriptive, narrative, or informational text.
@@ -111,10 +103,6 @@ def normalize_document_text(text: str) -> str:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = [line.rstrip() for line in normalized.split("\n")]
     return "\n".join(lines).strip()
-
-
-def content_hash(normalized_text: str) -> str:
-    return hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
 
 
 def slugify(value: str, *, fallback: str = "document") -> str:
@@ -207,33 +195,19 @@ def chunk_text(
     return drafts
 
 
-def _format_existing_rules(existing_rules: Sequence[WisdomRecord]) -> str:
-    lines: list[str] = []
-    for rule in existing_rules:
-        lines.append(
-            f"- rule_key={rule.rule_key or ''} | trigger: {rule.trigger_condition} "
-            f"| lesson: {rule.lesson}"
-        )
-    return "\n".join(lines)
-
-
 async def compile_chunk(
     llm: LLMProvider,
     *,
     title: str,
     kind: DocumentKind,
     chunk: ChunkDraft,
-    existing_rules: Sequence[WisdomRecord],
     allowed_tags: Sequence[str],
 ) -> list[ProcedureCandidate]:
     prompt = PROCEDURE_COMPILER_PROMPT.format(allowed=", ".join(sorted(allowed_tags)))
-    existing = _format_existing_rules(existing_rules)
     user_parts = [
         f"Document: {title}",
         f"Kind: {kind.value}",
         f"Section: {chunk.section or '(none)'}",
-        "Existing rules from the previous version (reuse rule_key when a rule is restated):",
-        existing or "(none)",
         "Passage:",
         chunk.text,
     ]

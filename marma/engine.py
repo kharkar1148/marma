@@ -20,17 +20,16 @@ from marma.documents import (
     ProcedureCandidate,
     chunk_text,
     compile_chunk,
-    content_hash,
     normalize_document_text,
     slugify,
 )
-from marma.errors import ConfigurationError
+from marma.errors import ConfigurationError, DocumentTokenLimitExceeded
 from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
     DocumentChunk,
     DocumentKind,
     DocumentProcessingStats,
-    DocumentVersion,
+    DocumentSource,
     EventPayload,
     ExplicitMemory,
     Horizon,
@@ -57,12 +56,20 @@ from marma.reconciliation import (
 from marma.salience import SalienceGate, event_to_text
 from marma.synthesis import Recommendation, synthesize
 from marma.tags import ALLOWED_TAGS
+from marma.token_budget import (
+    DEFAULT_DOCUMENT_TOKEN_LIMIT,
+    MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL,
+    estimate_embedding_tokens,
+    estimate_prompt_tokens,
+)
 from marma.usage import reset_usage_sink, set_usage_sink
 
 logger = logging.getLogger(__name__)
 
 MAX_MEMORY_CHARS = 500
 MAX_TAGS_PER_MEMORY = 4
+DOCUMENT_RECONCILIATION_BATCH_SIZE = 50
+MAX_CONCURRENT_DOCUMENT_TASKS = 10
 
 EXPLICIT_MEMORY_PROMPT = """The user explicitly asked to remember the text you receive.
 Return one faithful, concrete specific memory. Preserve named products, services,
@@ -98,33 +105,77 @@ def _utc_now() -> datetime:
 @dataclass(frozen=True)
 class _StagedDocument:
     scope: Scope
-    document: DocumentVersion
+    document: DocumentSource
     chunks: Sequence[DocumentChunk]
-    previous: DocumentVersion | None
-    previous_records: Sequence[WisdomRecord]
+
+
+class _DocumentAborted(Exception):
+    """Raised internally when a document is deleted while still processing."""
 
 
 class _MeteredLLM:
-    """Count LLM calls and route provider token usage into document stats."""
+    """Meter document LLM calls and refuse requests that exceed the token budget."""
 
-    def __init__(self, inner: LLMProvider, stats: DocumentProcessingStats) -> None:
+    def __init__(
+        self,
+        inner: LLMProvider,
+        stats: DocumentProcessingStats,
+        *,
+        token_limit: int,
+    ) -> None:
         self._inner = inner
         self._stats = stats
+        self._token_limit = token_limit
 
     async def extract[T: BaseModel](
         self,
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
+        prompt_reserve = estimate_prompt_tokens(messages, response_model)
+        remaining = self._token_limit - self._stats.total_tokens
+        completion_limit = min(
+            MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL,
+            remaining - prompt_reserve,
+            (
+                max_completion_tokens
+                if max_completion_tokens is not None
+                else MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL
+            ),
+        )
+        if completion_limit < 1:
+            raise DocumentTokenLimitExceeded(
+                f"Document token limit ({self._token_limit:,}) reached; "
+                f"{self._stats.total_tokens:,} tokens used and the next request "
+                f"needs an input reserve of about {prompt_reserve:,} tokens."
+            )
+
+        tokens_before = self._stats.total_tokens
         self._stats.llm_calls += 1
         token = set_usage_sink(self._stats)
         try:
-            return await self._inner.extract(
-                messages=messages, response_model=response_model
+            response = await self._inner.extract(
+                messages=messages,
+                response_model=response_model,
+                max_completion_tokens=completion_limit,
             )
         finally:
             reset_usage_sink(token)
+
+        if self._stats.total_tokens == tokens_before:
+            # Charge the full reserved output limit when actual usage is unavailable.
+            self._stats.prompt_tokens += prompt_reserve
+            self._stats.completion_tokens += completion_limit
+            self._stats.total_tokens += prompt_reserve + completion_limit
+            self._stats.token_usage_estimated = True
+        if self._stats.total_tokens > self._token_limit:
+            raise DocumentTokenLimitExceeded(
+                f"Document used {self._stats.total_tokens:,} tokens, exceeding its "
+                f"configured limit of {self._token_limit:,}."
+            )
+        return response
 
 
 def _clean_tags(tags: Sequence[str]) -> list[str]:
@@ -173,6 +224,7 @@ class MarmaEngine:
         ranking: RankingConfig | None = None,
         maintenance: MaintenanceConfig | None = None,
         clock: Callable[[], datetime] = _utc_now,
+        document_token_limit: int = DEFAULT_DOCUMENT_TOKEN_LIMIT,
     ) -> None:
         self._store = store
         self._llm = llm
@@ -188,13 +240,23 @@ class MarmaEngine:
         self._ranking = ranking or RankingConfig()
         self._maintenance = maintenance or MaintenanceConfig()
         self._clock = clock
+        if document_token_limit < 1:
+            raise ValueError("document_token_limit must be a positive integer")
+        self._document_token_limit = document_token_limit
         self._background_tasks: set[asyncio.Task[DocumentIngestResult | None]] = set()
-        self._scheduled_documents: set[str] = set()
+        self._document_tasks: dict[str, asyncio.Task[DocumentIngestResult | None]] = {}
+        self._document_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOCUMENT_TASKS)
 
     def _require_documents(self) -> DocumentStore:
         if self._documents is None:
             raise ConfigurationError("This memory store does not support document provenance.")
         return self._documents
+
+    async def _ensure_document_processing(self, document_id: str) -> None:
+        documents = self._require_documents()
+        current = await documents.get_document(document_id)
+        if current is None or current.status != "processing":
+            raise _DocumentAborted(document_id)
 
     async def _attach_evidence(
         self,
@@ -486,7 +548,7 @@ class MarmaEngine:
         source_uri: str | None = None,
         effective_at: datetime | None = None,
     ) -> DocumentIngestResult:
-        """Version, chunk, compile, and reconcile a document into procedures."""
+        """Store an independent source, then compile it into cited procedures."""
         staged = await self._stage_document(
             scope,
             title=title,
@@ -496,8 +558,6 @@ class MarmaEngine:
             source_uri=source_uri,
             effective_at=effective_at,
         )
-        if isinstance(staged, DocumentIngestResult):
-            return staged
         return await self._process_document(staged)
 
     async def schedule_document(
@@ -511,9 +571,9 @@ class MarmaEngine:
         source_uri: str | None = None,
         effective_at: datetime | None = None,
     ) -> DocumentIngestResult:
-        """Persist a new document version and process it in the background.
+        """Persist an independent document source and process it in the background.
 
-        Returns as soon as the version and chunks are stored. Poll
+        Returns as soon as the source and chunks are stored. Poll
         ``get_document`` or ``list_documents`` for the processing status
         (``pending`` -> ``processing`` -> ``ready`` / ``failed``).
         """
@@ -526,24 +586,21 @@ class MarmaEngine:
             source_uri=source_uri,
             effective_at=effective_at,
         )
-        if isinstance(staged, DocumentIngestResult):
-            return staged
         self._launch_background(staged)
         document = staged.document
         return DocumentIngestResult(
             document_id=document.id,
             document_key=document.document_key,
-            version=document.version,
             status="scheduled",
         )
 
     async def resume_pending_documents(self) -> int:
-        """Schedule processing for versions left unfinished by a previous process."""
+        """Resume source documents left unfinished by a previous process."""
         documents = self._require_documents()
         unfinished = await documents.unfinished_documents()
         resumed = 0
         for document in unfinished:
-            if document.id in self._scheduled_documents:
+            if document.id in self._document_tasks:
                 continue
             if document.status == "processing":
                 await documents.update_document_status(
@@ -555,28 +612,10 @@ class MarmaEngine:
                     ),
                 )
                 continue
-            scope = document.scope
-            previous: DocumentVersion | None = None
-            if document.version > 1:
-                for candidate in await documents.list_documents(scope):
-                    if (
-                        candidate.document_key == document.document_key
-                        and candidate.version == document.version - 1
-                    ):
-                        previous = candidate
-            previous_records: list[WisdomRecord] = []
-            if previous is not None:
-                previous_records = [
-                    record
-                    for record in await documents.memories_from_document(previous.id)
-                    if record.status == MemoryStatus.ACTIVE
-                ]
             staged = _StagedDocument(
-                scope=scope,
+                scope=document.scope,
                 document=document,
                 chunks=await documents.list_chunks(document.id),
-                previous=previous,
-                previous_records=previous_records,
             )
             self._launch_background(staged)
             resumed += 1
@@ -584,28 +623,44 @@ class MarmaEngine:
 
     def _launch_background(self, staged: _StagedDocument) -> None:
         document_id = staged.document.id
-        if document_id in self._scheduled_documents:
+        if document_id in self._document_tasks:
             return
-        self._scheduled_documents.add(document_id)
         task: asyncio.Task[DocumentIngestResult | None] = asyncio.create_task(
             self._run_background(staged)
         )
+        self._document_tasks[document_id] = task
         self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+
+        def _cleanup(done: asyncio.Task[DocumentIngestResult | None]) -> None:
+            self._background_tasks.discard(done)
+            if self._document_tasks.get(document_id) is done:
+                self._document_tasks.pop(document_id, None)
+
+        task.add_done_callback(_cleanup)
 
     async def _run_background(self, staged: _StagedDocument) -> DocumentIngestResult | None:
-        try:
-            return await self._process_document(staged)
-        except Exception:
-            logger.exception(
-                "Background document processing failed for %s v%d (%s)",
-                staged.document.document_key,
-                staged.document.version,
-                staged.document.id,
-            )
-            return None
-        finally:
-            self._scheduled_documents.discard(staged.document.id)
+        async with self._document_semaphore:
+            try:
+                return await self._process_document(staged)
+            except _DocumentAborted:
+                logger.info(
+                    "Background document processing aborted for %s (%s): document deleted",
+                    staged.document.document_key,
+                    staged.document.id,
+                )
+                return None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Background document processing failed for %s (%s)",
+                    staged.document.document_key,
+                    staged.document.id,
+                )
+                return None
+            finally:
+                if self._document_tasks.get(staged.document.id) is asyncio.current_task():
+                    self._document_tasks.pop(staged.document.id, None)
 
     async def _stage_document(
         self,
@@ -617,7 +672,7 @@ class MarmaEngine:
         kind: DocumentKind,
         source_uri: str | None,
         effective_at: datetime | None,
-    ) -> _StagedDocument | DocumentIngestResult:
+    ) -> _StagedDocument:
         documents = self._require_documents()
         normalized = normalize_document_text(text)
         if not normalized:
@@ -628,25 +683,6 @@ class MarmaEngine:
         if not clean_title:
             raise ValueError("Document title is required.")
         key = slugify(document_key) if document_key else slugify(clean_title)
-        digest = content_hash(normalized)
-        latest = await documents.latest_document(scope, key)
-        if latest is not None and latest.content_hash == digest:
-            if latest.status == "ready":
-                return DocumentIngestResult(
-                    document_id=latest.id,
-                    document_key=key,
-                    version=latest.version,
-                    status="unchanged",
-                )
-            if latest.status in ("pending", "processing"):
-                return DocumentIngestResult(
-                    document_id=latest.id,
-                    document_key=key,
-                    version=latest.version,
-                    status="scheduled",
-                )
-            # A failed version may be re-uploaded unchanged to retry as a new version.
-
         drafts = chunk_text(normalized)
         if not drafts:
             raise ValueError("Document text is empty.")
@@ -654,13 +690,11 @@ class MarmaEngine:
             raise ValueError(f"Document has more than {MAX_DOCUMENT_CHUNKS} chunks.")
 
         now = self._clock()
-        document = DocumentVersion(
+        document = DocumentSource(
             scope=scope,
             document_key=key,
             title=clean_title,
             kind=kind,
-            version=latest.version + 1 if latest is not None else 1,
-            content_hash=digest,
             source_uri=source_uri,
             effective_at=effective_at,
             ingested_at=now,
@@ -676,20 +710,11 @@ class MarmaEngine:
             for ordinal, draft in enumerate(drafts)
         ]
 
-        previous_records: list[WisdomRecord] = []
-        if latest is not None:
-            previous_records = [
-                record
-                for record in await documents.memories_from_document(latest.id)
-                if record.status == MemoryStatus.ACTIVE
-            ]
         await documents.add_document(document, chunks)
         return _StagedDocument(
             scope=scope,
             document=document,
             chunks=chunks,
-            previous=latest,
-            previous_records=previous_records,
         )
 
     async def _process_document(self, staged: _StagedDocument) -> DocumentIngestResult:
@@ -699,42 +724,38 @@ class MarmaEngine:
         now = self._clock()
         started = time.perf_counter()
         stats = DocumentProcessingStats(chunks_total=len(staged.chunks))
-        meter = _MeteredLLM(self._llm, stats)
+        meter = _MeteredLLM(
+            self._llm, stats, token_limit=self._document_token_limit
+        )
         result = DocumentIngestResult(
             document_id=document.id,
             document_key=document.document_key,
-            version=document.version,
             status="ingested",
         )
         logger.info(
-            "Processing document %s v%d (%s): %d chunk(s)",
+            "Processing document %s (%s): %d chunk(s)",
             document.document_key,
-            document.version,
             document.title,
             stats.chunks_total,
         )
         await documents.update_document_status(document.id, "processing")
         try:
-            previous_records = staged.previous_records
-            previous_by_rule = {
-                record.rule_key: record for record in previous_records if record.rule_key
-            }
-
+            await self._ensure_document_processing(document.id)
             compiled: list[tuple[ProcedureCandidate, DocumentChunk]] = []
             seen: set[str] = set()
             for ordinal, chunk in enumerate(staged.chunks, start=1):
+                await self._ensure_document_processing(document.id)
                 candidates = await compile_chunk(
                     meter,
                     title=document.title,
                     kind=document.kind,
                     chunk=ChunkDraft(text=chunk.text, section=chunk.section),
-                    existing_rules=previous_records,
                     allowed_tags=ALLOWED_TAGS,
                 )
                 for extracted in candidates:
-                    dedupe_key = (
-                        extracted.rule_key
-                        or f"{extracted.trigger_condition.casefold()}|{extracted.lesson.casefold()}"
+                    dedupe_key = extracted.rule_key or (
+                        f"{extracted.trigger_condition.casefold()}|"
+                        f"{extracted.lesson.casefold()}"
                     )
                     if dedupe_key in seen:
                         continue
@@ -743,10 +764,9 @@ class MarmaEngine:
                 stats.chunks_processed = ordinal
                 stats.procedures_extracted = len(compiled)
                 logger.info(
-                    "Document %s v%d: chunk %d/%d done "
+                    "Document %s: chunk %d/%d done "
                     "(%d procedures, %d LLM calls, %d tokens)",
                     document.document_key,
-                    document.version,
                     ordinal,
                     stats.chunks_total,
                     stats.procedures_extracted,
@@ -757,13 +777,40 @@ class MarmaEngine:
             result.status = "ingested" if compiled else "empty"
 
             if compiled:
+                await self._ensure_document_processing(document.id)
                 allowed = _allowlist(ALLOWED_TAGS)
+                embedding_texts = [candidate.trigger_condition for candidate, _ in compiled]
+                embedding_reserve = estimate_embedding_tokens(embedding_texts)
+                if stats.total_tokens + embedding_reserve > self._document_token_limit:
+                    raise DocumentTokenLimitExceeded(
+                        f"Document token limit ({self._document_token_limit:,}) would be "
+                        f"exceeded by embedding inputs: {stats.total_tokens:,} tokens used, "
+                        f"about {embedding_reserve:,} tokens requested."
+                    )
                 stats.embedding_calls += 1
                 stats.embedded_texts += len(compiled)
-                embeddings = await self._embedder.embed(
-                    [candidate.trigger_condition for candidate, _ in compiled]
-                )
-                for (procedure, chunk), embedding in zip(compiled, embeddings, strict=True):
+                tokens_before_embedding = stats.total_tokens
+                usage_token = set_usage_sink(stats)
+                try:
+                    embeddings = await self._embedder.embed(embedding_texts)
+                finally:
+                    reset_usage_sink(usage_token)
+                if stats.total_tokens == tokens_before_embedding:
+                    # Custom embedders without usage metadata are charged the estimate.
+                    stats.embedding_tokens += embedding_reserve
+                    stats.total_tokens += embedding_reserve
+                    stats.token_usage_estimated = True
+                if stats.total_tokens > self._document_token_limit:
+                    raise DocumentTokenLimitExceeded(
+                        f"Document used {stats.total_tokens:,} tokens, exceeding its "
+                        f"configured limit of {self._document_token_limit:,}."
+                    )
+                pending_with_evidence: list[
+                    tuple[PendingCandidate, MemoryEvidence, str | None]
+                ] = []
+                for index, ((procedure, chunk), embedding) in enumerate(
+                    zip(compiled, embeddings, strict=True)
+                ):
                     wisdom_candidate = WisdomCandidate(
                         trigger_condition=procedure.trigger_condition,
                         lesson=procedure.lesson,
@@ -779,39 +826,72 @@ class MarmaEngine:
                         quote=procedure.quote,
                         section=procedure.section or chunk.section,
                         document_title=document.title,
-                        document_version=document.version,
                         created_at=now,
                     )
-                    await self._apply_document_candidate(
-                        scope,
+                    pending = PendingCandidate(
+                        index=index,
                         candidate=wisdom_candidate,
-                        rule_key=procedure.rule_key,
+                        abstraction_level=0,
                         embedding=list(embedding),
-                        evidence=evidence,
-                        previous_by_rule=previous_by_rule,
-                        result=result,
-                        now=now,
-                        llm=meter,
+                        neighbors=await self._find_neighbors(scope, embedding, 0),
                     )
+                    pending_with_evidence.append((pending, evidence, procedure.rule_key))
 
-            if staged.previous is not None:
-                affected_ids = await documents.withdraw_document_evidence(staged.previous.id)
-                for memory_id in affected_ids:
-                    record = await self._store.get(memory_id)
-                    if record is None or record.status != MemoryStatus.ACTIVE:
-                        continue
-                    remaining = await documents.list_evidence([memory_id], active_only=True)
-                    if remaining:
-                        continue
-                    retired = record.model_copy(
-                        update={
-                            "status": MemoryStatus.RETIRED,
-                            "retirement_reason": "no_active_supporting_evidence",
-                            "updated_at": now,
-                        }
+                to_reconcile = [
+                    pending for pending, _, _ in pending_with_evidence if pending.neighbors
+                ]
+                decisions: dict[int, ReconciliationDecision] = {}
+                for start in range(0, len(to_reconcile), DOCUMENT_RECONCILIATION_BATCH_SIZE):
+                    batch = to_reconcile[
+                        start : start + DOCUMENT_RECONCILIATION_BATCH_SIZE
+                    ]
+                    decisions.update(await decide_actions(meter, batch))
+                memory_result = IngestResult()
+                for pending, evidence, rule_key in pending_with_evidence:
+                    await self._ensure_document_processing(document.id)
+                    decision = validate_decision(decisions.get(pending.index), pending)
+                    if decision.action == ReconciliationAction.UPDATE:
+                        decision = decision.model_copy(
+                            update={"action": ReconciliationAction.SUPERSEDE}
+                        )
+                    if decision.action == ReconciliationAction.NOOP:
+                        target = await self._store.get(decision.target_id or "")
+                        if target is not None and not await documents.list_evidence(
+                            [target.id], active_only=False
+                        ):
+                            await self._ensure_document_processing(document.id)
+                            await documents.attach_evidence(
+                                MemoryEvidence(
+                                    memory_id=target.id,
+                                    origin_kind="legacy",
+                                    source_id=target.id,
+                                    created_at=now,
+                                )
+                            )
+                    memory_id = await self._apply(
+                        scope,
+                        pending,
+                        decision,
+                        now,
+                        memory_result,
+                        rule_key=rule_key,
                     )
-                    await self._store.update(retired)
-                    result.retired.append(memory_id)
+                    if memory_id is not None:
+                        await self._ensure_document_processing(document.id)
+                        await documents.attach_evidence(
+                            evidence.model_copy(update={"memory_id": memory_id})
+                        )
+                result.created.extend(memory_result.added)
+                result.unchanged.extend(memory_result.unchanged)
+                result.superseded.extend(memory_result.superseded)
+
+        except _DocumentAborted:
+            logger.info(
+                "Document %s (%s) was deleted during processing; aborting",
+                document.document_key,
+                document.id,
+            )
+            return result
         except Exception as exc:
             stats.duration_seconds = round(time.perf_counter() - started, 3)
             error = f"{type(exc).__name__}: {exc}"
@@ -819,10 +899,9 @@ class MarmaEngine:
                 document.id, "failed", error=error[:1000], stats=stats
             )
             logger.error(
-                "Document %s v%d failed after %d/%d chunks, %d LLM calls, %d tokens "
+                "Document %s failed after %d/%d chunks, %d LLM calls, %d tokens "
                 "in %.2fs: %s",
                 document.document_key,
-                document.version,
                 stats.chunks_processed,
                 stats.chunks_total,
                 stats.llm_calls,
@@ -835,11 +914,10 @@ class MarmaEngine:
         result.stats = stats
         await documents.update_document_status(document.id, "ready", stats=stats)
         logger.info(
-            "Processed document %s v%d: %d/%d chunks, %d procedures, %d LLM calls, "
+            "Processed document %s: %d/%d chunks, %d procedures, %d LLM calls, "
             "%d tokens (%d prompt, %d completion), %d embedding calls (%d texts) "
             "in %.2fs",
             document.document_key,
-            document.version,
             stats.chunks_processed,
             stats.chunks_total,
             stats.procedures_extracted,
@@ -853,117 +931,10 @@ class MarmaEngine:
         )
         return result
 
-    async def _apply_document_candidate(
-        self,
-        scope: Scope,
-        *,
-        candidate: WisdomCandidate,
-        rule_key: str | None,
-        embedding: list[float],
-        evidence: MemoryEvidence,
-        previous_by_rule: Mapping[str, WisdomRecord],
-        result: DocumentIngestResult,
-        now: datetime,
-        llm: LLMProvider,
-    ) -> None:
-        documents = self._require_documents()
-        action: ReconciliationAction | None = None
-        target_id: str | None = None
-
-        if rule_key and rule_key in previous_by_rule:
-            previous = previous_by_rule[rule_key]
-            target_id = previous.id
-            same = _procedure_signature(previous) == _procedure_signature_candidate(
-                candidate
-            )
-            action = ReconciliationAction.NOOP if same else ReconciliationAction.SUPERSEDE
-        else:
-            neighbors = await self._find_neighbors(scope, embedding, 0)
-            if neighbors:
-                pending = PendingCandidate(
-                    index=0,
-                    candidate=candidate,
-                    abstraction_level=0,
-                    embedding=embedding,
-                    neighbors=neighbors,
-                )
-                decisions = await decide_actions(llm, [pending])
-                decision = validate_decision(decisions.get(0), pending)
-                action = decision.action
-                target_id = decision.target_id
-                # A document must never rewrite the claim of an existing record;
-                # a changed document rule supersedes it with a fresh, cited record.
-                if action == ReconciliationAction.UPDATE:
-                    action = ReconciliationAction.SUPERSEDE
-            else:
-                action = ReconciliationAction.ADD
-
-        target: WisdomRecord | None = None
-        if action != ReconciliationAction.ADD and target_id is not None:
-            target = await self._store.get(target_id)
-            if target is not None and (
-                target.scope != scope or target.status != MemoryStatus.ACTIVE
-            ):
-                target = None
-            if target is None:
-                action = ReconciliationAction.ADD
-
-        evidence = evidence.model_copy(update={"memory_id": target.id}) if target else evidence
-
-        if action == ReconciliationAction.NOOP and target is not None:
-            existing_evidence = await documents.list_evidence([target.id], active_only=False)
-            if not existing_evidence:
-                await documents.attach_evidence(
-                    MemoryEvidence(
-                        memory_id=target.id,
-                        origin_kind="legacy",
-                        source_id=target.id,
-                        created_at=now,
-                    )
-                )
-            updated = _reinforce(target, now)
-            if updated.rule_key is None and rule_key:
-                updated = updated.model_copy(update={"rule_key": rule_key})
-            await self._store.update(updated)
-            await documents.attach_evidence(
-                evidence.model_copy(update={"memory_id": target.id})
-            )
-            result.unchanged.append(target.id)
-            return
-
-        record = _new_record(scope, candidate, now, rule_key=rule_key)
-        if action == ReconciliationAction.SUPERSEDE and target is not None:
-            await self._store.add(record, embedding)
-            superseded = target.model_copy(
-                update={
-                    "status": MemoryStatus.SUPERSEDED,
-                    "links": _add_link(
-                        target.links,
-                        MemoryLink(type=MemoryLinkType.SUPERSEDED_BY, memory_id=record.id),
-                    ),
-                    "updated_at": now,
-                }
-            )
-            await self._store.update(superseded)
-            await documents.attach_evidence(
-                evidence.model_copy(update={"memory_id": record.id})
-            )
-            result.created.append(record.id)
-            result.superseded.append(target.id)
-            return
-
-        await self._store.add(record, embedding)
-        await documents.attach_evidence(evidence.model_copy(update={"memory_id": record.id}))
-        result.created.append(record.id)
-
     async def list_documents(self, scope: Scope) -> list[DocumentSummary]:
         documents = self._require_documents()
-        latest_by_key: dict[str, DocumentVersion] = {}
-        for document in await documents.list_documents(scope):
-            latest_by_key[document.document_key] = document
         summaries: list[DocumentSummary] = []
-        for key in sorted(latest_by_key):
-            document = latest_by_key[key]
+        for document in await documents.list_documents(scope):
             records = await documents.memories_from_document(document.id)
             rule_count = sum(1 for record in records if record.status == MemoryStatus.ACTIVE)
             summaries.append(
@@ -972,7 +943,6 @@ class MarmaEngine:
                     document_key=document.document_key,
                     title=document.title,
                     kind=document.kind,
-                    version=document.version,
                     effective_at=document.effective_at,
                     ingested_at=document.ingested_at,
                     status=document.status,
@@ -983,7 +953,7 @@ class MarmaEngine:
             )
         return summaries
 
-    async def get_document(self, scope: Scope, document_id: str) -> DocumentVersion | None:
+    async def get_document(self, scope: Scope, document_id: str) -> DocumentSource | None:
         documents = self._require_documents()
         document = await documents.get_document(document_id)
         if document is None or document.scope != scope:
@@ -992,7 +962,7 @@ class MarmaEngine:
 
     async def read_source(
         self, scope: Scope, document_id: str, chunk_id: str
-    ) -> tuple[DocumentVersion, DocumentChunk] | None:
+    ) -> tuple[DocumentSource, DocumentChunk] | None:
         documents = self._require_documents()
         document = await self.get_document(scope, document_id)
         if document is None:
@@ -1025,6 +995,15 @@ class MarmaEngine:
         document = await documents.get_document(document_id)
         if document is None or document.scope != scope:
             return DocumentForgetResult(document_id=document_id)
+        task = self._document_tasks.pop(document_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
         affected_ids, evidence_removed = await documents.delete_document_evidence(document_id)
         memories_deleted = 0
         for memory_id in affected_ids:
@@ -1145,6 +1124,7 @@ class MarmaEngine:
         result: IngestResult,
         *,
         supported_by: str | None = None,
+        rule_key: str | None = None,
     ) -> str | None:
         if decision.action == ReconciliationAction.ADD:
             record = _new_record(
@@ -1153,6 +1133,7 @@ class MarmaEngine:
                 now,
                 abstraction_level=item.abstraction_level,
                 supported_by=supported_by,
+                rule_key=rule_key,
             )
             await self._store.add(record, item.embedding)
             result.added.append(record.id)
@@ -1169,6 +1150,7 @@ class MarmaEngine:
                     "lesson": item.candidate.lesson,
                     "salience": max(target.salience, item.candidate.salience),
                     "links": _add_support_link(target.links, supported_by),
+                    "rule_key": target.rule_key or rule_key,
                 }
             )
             await self._store.update(updated, item.embedding)
@@ -1181,6 +1163,7 @@ class MarmaEngine:
                 now,
                 abstraction_level=item.abstraction_level,
                 supported_by=supported_by,
+                rule_key=rule_key,
             )
             await self._store.add(record, item.embedding)
             superseded = target.model_copy(
@@ -1199,7 +1182,10 @@ class MarmaEngine:
             return record.id
         elif decision.action == ReconciliationAction.NOOP:
             unchanged = _reinforce(target, now).model_copy(
-                update={"links": _add_support_link(target.links, supported_by)}
+                update={
+                    "links": _add_support_link(target.links, supported_by),
+                    "rule_key": target.rule_key or rule_key,
+                }
             )
             await self._store.update(unchanged)
             result.unchanged.append(target.id)
@@ -1280,24 +1266,6 @@ def _new_record(
         abstraction_level=abstraction_level,
         links=_add_support_link([], supported_by),
         rule_key=rule_key,
-    )
-
-
-def _normalize_phrase(value: str) -> str:
-    return " ".join(value.split()).casefold()
-
-
-def _procedure_signature(record: WisdomRecord) -> str:
-    return (
-        f"{_normalize_phrase(record.trigger_condition)}"
-        f"|{_normalize_phrase(record.lesson)}"
-    )
-
-
-def _procedure_signature_candidate(candidate: WisdomCandidate) -> str:
-    return (
-        f"{_normalize_phrase(candidate.trigger_condition)}"
-        f"|{_normalize_phrase(candidate.lesson)}"
     )
 
 

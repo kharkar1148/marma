@@ -6,7 +6,7 @@ The eval harness measures five behavior layers of `marma`:
 | --- | --- |
 | `extraction` | `remember()` turns text into the expected specific and generic lessons |
 | `reconciliation` | repeated or corrected memories produce the right `ADD` / `UPDATE` / `SUPERSEDE` / `NOOP` state |
-| `documents` | document v1→v2 ingestion supersedes changed rules, retires removed rules, and cites the current version |
+| `documents` | independent document sources compile cited procedures without version tracking |
 | `recall` | the right memories are retrieved, ranked, scoped, and never expired or superseded |
 | `advice` | `advise()` cites the right memories and recommends the right action |
 

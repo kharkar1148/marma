@@ -53,7 +53,6 @@ def _evidence_summary(evidence: MemoryEvidence) -> dict[str, Any]:
         "section": evidence.section,
         "page": evidence.page,
         "document_title": evidence.document_title,
-        "document_version": evidence.document_version,
         "active": evidence.active,
     }
 
@@ -215,7 +214,7 @@ def build_server(
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
     async def list_documents() -> dict[str, Any]:
-        """List the latest known version of each document in this scope."""
+        """List independent document sources in this scope."""
         documents = await active_engine.list_documents(_scope(active_settings))
         return {
             "count": len(documents),
@@ -244,11 +243,11 @@ def build_server(
         document_key: str | None = None,
         kind: str = DocumentKind.SOP.value,
     ) -> dict[str, Any]:
-        """Schedule a document version for background procedure extraction.
+        """Schedule an independent document source for procedure extraction.
 
         Returns immediately with status `scheduled`; poll `list_documents` for the
-        document's processing status (`pending`, `processing`, `ready`, or `failed`).
-        Re-ingesting changed text under the same `document_key` creates a new version.
+        source's processing status (`pending`, `processing`, `ready`, or `failed`).
+        Repeated uploads are processed independently and reconciled against memories.
         Prefer the CLI for files.
         """
         result = await active_engine.schedule_document(

@@ -42,4 +42,5 @@ def create_engine(
         reconciliation=reconciliation,
         ranking=ranking,
         maintenance=maintenance,
+        document_token_limit=config.document_token_limit,
     )

@@ -9,7 +9,6 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
-    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -65,15 +64,6 @@ class MemoryRow(Base):
 class DocumentRow(Base):
     __tablename__ = "documents"
     __table_args__ = (
-        UniqueConstraint(
-            "tenant_id",
-            "user_id",
-            "app_id",
-            "namespace",
-            "document_key",
-            "version",
-            name="uq_documents_scope_version",
-        ),
         Index(
             "idx_documents_scope_key",
             "tenant_id",
@@ -81,7 +71,6 @@ class DocumentRow(Base):
             "app_id",
             "user_id",
             "document_key",
-            "version",
         ),
     )
 
@@ -93,8 +82,6 @@ class DocumentRow(Base):
     document_key: Mapped[str] = mapped_column(String, nullable=False)
     title: Mapped[str] = mapped_column(String, nullable=False)
     kind: Mapped[str] = mapped_column(String, nullable=False)
-    version: Mapped[int] = mapped_column(Integer, nullable=False)
-    content_hash: Mapped[str] = mapped_column(String, nullable=False)
     source_uri: Mapped[str | None] = mapped_column(String)
     effective_at: Mapped[str | None] = mapped_column(String)
     ingested_at: Mapped[str] = mapped_column(String, nullable=False)
@@ -138,7 +125,6 @@ class MemoryEvidenceRow(Base):
     section: Mapped[str | None] = mapped_column(String)
     page: Mapped[int | None] = mapped_column(Integer)
     document_title: Mapped[str | None] = mapped_column(String)
-    document_version: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     withdrawn_at: Mapped[str | None] = mapped_column(String)

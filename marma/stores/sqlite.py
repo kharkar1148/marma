@@ -1,7 +1,7 @@
 import json
 import re
 from collections.abc import Collection, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -16,8 +16,8 @@ from marma.models import (
     DocumentChunk,
     DocumentKind,
     DocumentProcessingStats,
+    DocumentSource,
     DocumentStatus,
-    DocumentVersion,
     Horizon,
     MemoryEvidence,
     MemoryLink,
@@ -94,8 +94,8 @@ def _document_scope_filters(scope: Scope) -> tuple[Any, ...]:
     )
 
 
-def _row_to_document(row: DocumentRow) -> DocumentVersion:
-    return DocumentVersion(
+def _row_to_document(row: DocumentRow) -> DocumentSource:
+    return DocumentSource(
         id=row.id,
         scope=Scope(
             tenant_id=row.tenant_id,
@@ -106,8 +106,6 @@ def _row_to_document(row: DocumentRow) -> DocumentVersion:
         document_key=row.document_key,
         title=row.title,
         kind=DocumentKind(row.kind),
-        version=row.version,
-        content_hash=row.content_hash,
         source_uri=row.source_uri,
         effective_at=_parse(row.effective_at),
         ingested_at=datetime.fromisoformat(row.ingested_at),
@@ -146,7 +144,6 @@ def _row_to_evidence(row: MemoryEvidenceRow) -> MemoryEvidence:
         section=row.section,
         page=row.page,
         document_title=row.document_title,
-        document_version=row.document_version,
         active=row.active,
         created_at=datetime.fromisoformat(row.created_at),
         withdrawn_at=_parse(row.withdrawn_at),
@@ -383,7 +380,7 @@ class SQLiteStore:
         ]
 
     async def add_document(
-        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+        self, document: DocumentSource, chunks: Sequence[DocumentChunk]
     ) -> None:
         scope = document.scope
         async with self._sessions.begin() as session:
@@ -397,8 +394,6 @@ class SQLiteStore:
                     document_key=document.document_key,
                     title=document.title,
                     kind=document.kind.value,
-                    version=document.version,
-                    content_hash=document.content_hash,
                     source_uri=document.source_uri,
                     effective_at=_fmt(document.effective_at),
                     ingested_at=_fmt(document.ingested_at) or "",
@@ -422,44 +417,16 @@ class SQLiteStore:
                     )
                 )
 
-    async def get_document(self, document_id: str) -> DocumentVersion | None:
+    async def get_document(self, document_id: str) -> DocumentSource | None:
         async with self._sessions() as session:
             row = await session.get(DocumentRow, document_id)
             return _row_to_document(row) if row is not None else None
 
-    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None:
-        statement = (
-            select(DocumentRow)
-            .where(DocumentRow.document_key == document_key, *_document_scope_filters(scope))
-            .order_by(DocumentRow.version.desc())
-            .limit(1)
-        )
-        async with self._sessions() as session:
-            row = await session.scalar(statement)
-            return _row_to_document(row) if row is not None else None
-
-    async def find_document_by_hash(
-        self, scope: Scope, document_key: str, content_hash: str
-    ) -> DocumentVersion | None:
-        statement = (
-            select(DocumentRow)
-            .where(
-                DocumentRow.document_key == document_key,
-                DocumentRow.content_hash == content_hash,
-                *_document_scope_filters(scope),
-            )
-            .order_by(DocumentRow.version.desc())
-            .limit(1)
-        )
-        async with self._sessions() as session:
-            row = await session.scalar(statement)
-            return _row_to_document(row) if row is not None else None
-
-    async def list_documents(self, scope: Scope) -> list[DocumentVersion]:
+    async def list_documents(self, scope: Scope) -> list[DocumentSource]:
         statement = (
             select(DocumentRow)
             .where(*_document_scope_filters(scope))
-            .order_by(DocumentRow.document_key, DocumentRow.version)
+            .order_by(DocumentRow.ingested_at, DocumentRow.id)
         )
         async with self._sessions() as session:
             rows = (await session.scalars(statement)).all()
@@ -481,7 +448,7 @@ class SQLiteStore:
             row.error = error
             row.processing_stats = stats.model_dump_json() if stats is not None else None
 
-    async def unfinished_documents(self) -> list[DocumentVersion]:
+    async def unfinished_documents(self) -> list[DocumentSource]:
         statement = (
             select(DocumentRow)
             .where(DocumentRow.status.in_(("pending", "processing")))
@@ -549,7 +516,6 @@ class SQLiteStore:
                     section=evidence.section,
                     page=evidence.page,
                     document_title=evidence.document_title,
-                    document_version=evidence.document_version,
                     active=evidence.active,
                     created_at=_fmt(evidence.created_at) or "",
                     withdrawn_at=_fmt(evidence.withdrawn_at),
@@ -570,20 +536,6 @@ class SQLiteStore:
         async with self._sessions() as session:
             rows = (await session.scalars(statement)).all()
             return [_row_to_evidence(row) for row in rows]
-
-    async def withdraw_document_evidence(self, document_id: str) -> list[str]:
-        now = datetime.now(UTC).isoformat()
-        statement = select(MemoryEvidenceRow).where(
-            MemoryEvidenceRow.document_id == document_id,
-            MemoryEvidenceRow.active.is_(True),
-        )
-        async with self._sessions.begin() as session:
-            rows = (await session.scalars(statement)).all()
-            affected = sorted({row.memory_id for row in rows})
-            for row in rows:
-                row.active = False
-                row.withdrawn_at = now
-            return affected
 
     async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]:
         statement = select(MemoryEvidenceRow).where(MemoryEvidenceRow.document_id == document_id)

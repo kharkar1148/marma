@@ -151,11 +151,16 @@ async def test_database_migrations_run_on_open(tmp_path: Path) -> None:
     try:
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
         columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
-        assert revision == ("0005_document_usage",)
+        assert revision == ("0007_remove_document_version_metadata",)
         document_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(documents)")
         }
         assert {"status", "error", "processing_stats"} <= document_columns
+        assert not {"version", "content_hash"} & document_columns
+        evidence_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(memory_evidence)")
+        }
+        assert "document_version" not in evidence_columns
         assert {"tags", "abstraction_level", "links", "rule_key", "retirement_reason"} <= columns
         assert "superseded_by" not in columns
         assert (
@@ -248,7 +253,7 @@ async def test_migration_from_0002_adds_document_tables(tmp_path: Path) -> None:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
         assert {"rule_key", "retirement_reason"} <= columns
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert revision == ("0005_document_usage",)
+        assert revision == ("0007_remove_document_version_metadata",)
     finally:
         connection.close()
 

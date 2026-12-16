@@ -1,14 +1,13 @@
 import re
 from collections.abc import Collection, Sequence
-from datetime import UTC, datetime
 
 import numpy as np
 
 from marma.models import (
     DocumentChunk,
     DocumentProcessingStats,
+    DocumentSource,
     DocumentStatus,
-    DocumentVersion,
     MemoryEvidence,
     MemoryStatus,
     Scope,
@@ -27,7 +26,7 @@ class InMemoryStore:
     def __init__(self) -> None:
         self._records: dict[str, WisdomRecord] = {}
         self._embeddings: dict[str, np.ndarray] = {}
-        self._documents: dict[str, DocumentVersion] = {}
+        self._documents: dict[str, DocumentSource] = {}
         self._chunks: dict[str, DocumentChunk] = {}
         self._evidence: dict[str, MemoryEvidence] = {}
 
@@ -119,39 +118,19 @@ class InMemoryStore:
         return scored[:limit]
 
     async def add_document(
-        self, document: DocumentVersion, chunks: Sequence[DocumentChunk]
+        self, document: DocumentSource, chunks: Sequence[DocumentChunk]
     ) -> None:
         self._documents[document.id] = document
         for chunk in chunks:
             self._chunks[chunk.id] = chunk
 
-    async def get_document(self, document_id: str) -> DocumentVersion | None:
+    async def get_document(self, document_id: str) -> DocumentSource | None:
         return self._documents.get(document_id)
 
-    async def latest_document(self, scope: Scope, document_key: str) -> DocumentVersion | None:
-        matches = [
-            doc
-            for doc in self._documents.values()
-            if doc.scope == scope and doc.document_key == document_key
-        ]
-        return max(matches, key=lambda doc: doc.version) if matches else None
-
-    async def find_document_by_hash(
-        self, scope: Scope, document_key: str, content_hash: str
-    ) -> DocumentVersion | None:
-        for doc in self._documents.values():
-            if (
-                doc.scope == scope
-                and doc.document_key == document_key
-                and doc.content_hash == content_hash
-            ):
-                return doc
-        return None
-
-    async def list_documents(self, scope: Scope) -> list[DocumentVersion]:
+    async def list_documents(self, scope: Scope) -> list[DocumentSource]:
         return sorted(
             (doc for doc in self._documents.values() if doc.scope == scope),
-            key=lambda doc: (doc.document_key, doc.version),
+            key=lambda doc: (doc.ingested_at, doc.id),
         )
 
     async def update_document_status(
@@ -169,7 +148,7 @@ class InMemoryStore:
             update={"status": status, "error": error, "stats": stats}
         )
 
-    async def unfinished_documents(self) -> list[DocumentVersion]:
+    async def unfinished_documents(self) -> list[DocumentSource]:
         return [doc for doc in self._documents.values() if doc.status in ("pending", "processing")]
 
     async def list_chunks(self, document_id: str) -> list[DocumentChunk]:
@@ -222,17 +201,6 @@ class InMemoryStore:
             ),
             key=lambda evidence: (evidence.created_at, evidence.id),
         )
-
-    async def withdraw_document_evidence(self, document_id: str) -> list[str]:
-        now = datetime.now(UTC)
-        affected: set[str] = set()
-        for evidence_id, evidence in list(self._evidence.items()):
-            if evidence.document_id == document_id and evidence.active:
-                affected.add(evidence.memory_id)
-                self._evidence[evidence_id] = evidence.model_copy(
-                    update={"active": False, "withdrawn_at": now}
-                )
-        return sorted(affected)
 
     async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]:
         affected: set[str] = set()
