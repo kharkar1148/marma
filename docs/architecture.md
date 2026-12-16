@@ -302,8 +302,8 @@ Merging emits a `ConsolidationReport` with expired, merged, and decayed IDs. Mer
 classDiagram
     class Scope {
         +str tenant_id
-        +str|None user_id
-        +str|None app_id
+        +Optional~str~ user_id
+        +Optional~str~ app_id
         +str namespace
     }
     class WisdomRecord {
@@ -318,12 +318,12 @@ classDiagram
         +int reinforcement_count
         +datetime created_at
         +datetime updated_at
-        +datetime|None last_reinforced_at
-        +datetime|None expires_at
+        +Optional~datetime~ last_reinforced_at
+        +Optional~datetime~ expires_at
         +int abstraction_level
         +list~MemoryLink~ links
-        +str|None rule_key
-        +str|None retirement_reason
+        +Optional~str~ rule_key
+        +Optional~str~ retirement_reason
     }
     class MemoryLink {
         +MemoryLinkType type
@@ -339,30 +339,30 @@ classDiagram
         +str lesson
         +float salience
         +Horizon horizon
-        +int|None ttl_seconds
+        +Optional~int~ ttl_seconds
         +list~str~ tags
     }
     class ExtractionCandidate {
         +WisdomCandidate specific
         +list~str~ specific_anchors
-        +WisdomCandidate|None generic
+        +Optional~WisdomCandidate~ generic
     }
     class ExplicitMemory {
         +str trigger_condition
         +str lesson
         +list~str~ tags
         +list~str~ specific_anchors
-        +WisdomCandidate|None generic
+        +Optional~WisdomCandidate~ generic
     }
     class EventPayload {
         +Scope scope
         +str event_type
-        +str|None title
-        +str|None description
-        +str|None location
+        +Optional~str~ title
+        +Optional~str~ description
+        +Optional~str~ location
         +list~str~ attendees
         +dict data
-        +datetime|None occurred_at
+        +Optional~datetime~ occurred_at
     }
     class DocumentSource {
         +str id
@@ -370,35 +370,35 @@ classDiagram
         +str document_key
         +str title
         +DocumentKind kind
-        +str|None source_uri
-        +datetime|None effective_at
+        +Optional~str~ source_uri
+        +Optional~datetime~ effective_at
         +datetime ingested_at
         +DocumentStatus status
-        +str|None error
-        +DocumentProcessingStats|None stats
+        +Optional~str~ error
+        +Optional~DocumentProcessingStats~ stats
     }
     class DocumentChunk {
         +str id
         +str document_id
         +int ordinal
         +str text
-        +str|None section
-        +int|None page
+        +Optional~str~ section
+        +Optional~int~ page
     }
     class MemoryEvidence {
         +str id
         +str memory_id
         +str origin_kind
         +str source_id
-        +str|None document_id
-        +str|None chunk_id
-        +str|None quote
-        +str|None section
-        +int|None page
-        +str|None document_title
+        +Optional~str~ document_id
+        +Optional~str~ chunk_id
+        +Optional~str~ quote
+        +Optional~str~ section
+        +Optional~int~ page
+        +Optional~str~ document_title
         +bool active
         +datetime created_at
-        +datetime|None withdrawn_at
+        +Optional~datetime~ withdrawn_at
     }
     class RecallHit {
         +WisdomRecord record
@@ -428,7 +428,7 @@ classDiagram
         other
     }
     class DocumentStatus {
-        <<enumeration>>
+        <<Literal>>
         pending
         processing
         ready
@@ -506,8 +506,8 @@ erDiagram
         text retirement_reason
     }
     MEMORIES_FTS {
-        text id UNINDEXED
-        text text "trigger_condition + lesson, porter unicode61"
+        text id "UNINDEXED"
+        string body "column text; trigger_condition + lesson, porter unicode61"
     }
     DOCUMENTS {
         text id PK
@@ -531,7 +531,7 @@ erDiagram
         integer ordinal
         text section
         integer page
-        text text
+        string body "column text"
     }
     MEMORY_EVIDENCE {
         text id PK
@@ -556,6 +556,7 @@ erDiagram
     MEMORIES ||--|| MEMORIES_FTS : "indexed by id"
 ```
 
+- `MEMORIES_FTS` and `DOCUMENT_CHUNKS` each have a column named `text` in SQLite; the ER diagram calls it `body` because `text` is a reserved token in Mermaid ER syntax.
 - `META` stores `embedding_model` and `dimensions`. Opening the database with different values raises a `ConfigurationError`.
 - Migrations: `0001_initial_schema`, `0002_generalized_memories` (adds `abstraction_level` and JSON `links`, backfills and drops `superseded_by`), `0003_documents` (adds `rule_key`, `retirement_reason`, and the three document/evidence tables), `0004_document_processing` (document status/error), `0005_document_usage` (`processing_stats`), `0006_independent_document_sources` (drops version uniqueness), and `0007_remove_document_version_metadata` (drops version/content-hash columns and evidence version metadata).
 - The migration runner safely baselines a known legacy database that already has the complete initial schema but an empty or missing Alembic revision, then applies pending migrations. It does not baseline partial or already-generalized schemas.
