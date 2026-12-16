@@ -6,7 +6,7 @@ This guide covers what a team needs to do to add `marma` to an existing applicat
 
 Before writing code, answer three questions:
 
-- **What situations should produce lessons?** Support tickets, deploy failures, user preferences, calendar events, or chat turns. Each source becomes a call to `remember` or `ingest_event`.
+- **What situations should produce lessons?** Support tickets, deploy failures, user preferences, calendar events, chat turns, or uploaded SOPs and policies. Text, events, and documents become calls to `remember`, `ingest_event`, or `ingest_document`.
 - **Where should advice be used?** Usually just before an LLM call, to add a recommendation or the recalled lessons to the system prompt.
 - **Whose memories are these?** This decides your `Scope` (see section 4).
 
@@ -34,12 +34,13 @@ Set these environment variables in your deployment (secrets manager, container e
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | Yes, unless set below | Used for both LLM and embeddings |
-| `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction and advice |
+| `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction, reconciliation, advice, and document compilation |
 | `MARMA_EMBEDDING_API_KEY` | No | Overrides `OPENAI_API_KEY` for embeddings |
 | `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. Must support structured outputs |
 | `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
-| `MARMA_EMBEDDING_DIMENSIONS` | No | Set this when using a model that returns other than 1536 dimensions |
+| `MARMA_EMBEDDING_DIMENSIONS` | No | Defaults to 1536 for the OpenAI model. Set this when using a model that returns other dimensions |
 | `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |
+| `MARMA_DOCUMENT_TOKEN_LIMIT` | No | Hard per-document token budget across LLM prompts, completions, and embedding inputs. Default `1000000` |
 | `MARMA_DB_PATH` | No | Default `data/marma.db` under the working directory. Set an absolute path in production |
 
 **Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
@@ -91,7 +92,44 @@ Each call sends the text to the LLM for extraction, and then for reconciliation 
 - Skip routine noise. Telemetry types like `heartbeat` and `ping` are ignored by default. Use `SalienceGate` to tune this.
 - Call writes in the background when you can. They make LLM calls and take a second or more.
 
-## 7. Read memories before LLM calls
+For explicit user requests that must never be dropped, use `store_memory`. It saves the text as a specific memory and can optionally propose a generic rule:
+
+```python
+await engine.store_memory(scope, "Use the staging cluster for load tests.", tags=["work"])
+await engine.store_memory(scope, text, generalize=True)
+```
+
+## 7. Ingest document-backed procedures
+
+For SOPs, policies, contracts, emails, and notes, use `ingest_document` (blocking) or `schedule_document` (background). Each upload is an independent source; marma does not compare versions or skip repeated content. It chunks the text, compiles cited procedures with an LLM, reconciles them into normal memories, and stores the source chunks so answers can cite them.
+
+```python
+from marma import DocumentKind
+
+result = await engine.ingest_document(
+    scope,
+    title="Refund Policy",
+    text=policy_text,
+    document_key="refund-policy",
+    kind=DocumentKind.POLICY,
+)
+
+# Or store the source immediately and process in the background:
+scheduled = await engine.schedule_document(scope, title="Refund Policy", text=policy_text)
+```
+
+Use `schedule_document` for large uploads or request handlers. It returns `status="scheduled"`; poll `get_document()` or `list_documents()` until the document status is `ready` or `failed`. The process must stay alive while background work runs, and `engine.close()` waits for scheduled work to finish. On startup, call `resume_pending_documents()` to resume `pending` sources left by a previous process; interrupted `processing` sources are marked `failed` and can be re-uploaded.
+
+Document processing has a hard per-source token budget (`MARMA_DOCUMENT_TOKEN_LIMIT`, default 1,000,000) covering extraction prompts, completions, and embedding inputs. Each source records processing stats: chunks, procedures, LLM/embedding calls, tokens, and duration. Uploads accept `.md`/`.markdown`/`.txt` text only today (no PDF or OCR). The CLI can ingest files and folders:
+
+```bash
+marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
+marma docs list
+marma docs show <document_id>
+marma docs remove <document_id>
+```
+
+## 8. Read memories before LLM calls
 
 Call `recall` or `advise` before the LLM request, then add the result to your prompt.
 
@@ -102,7 +140,7 @@ hits = await engine.recall(scope, user_message, limit=5)
 system_prompt = base_prompt + "\n\n" + format_recall(hits)
 ```
 
-`format_recall` returns an empty string when nothing matches, so it's safe to append unconditionally.
+`format_recall` returns an empty string when nothing matches, so it's safe to append unconditionally. Hits from document-backed procedures include active evidence, and `format_recall` renders citations (document title, section, quote) in XML or Markdown. Use `await engine.read_source(scope, document_id, chunk_id)` to inspect a cited passage, or `list_documents` / `list_document_memories` for the source view.
 
 If you want a synthesized recommendation rather than raw lessons:
 
@@ -112,18 +150,18 @@ advice = await engine.advise(scope, situation, limit=5)  # None when nothing mat
 
 For calendar or telemetry events, convert the event to text first with `event_to_text(event)`, then pass that text to `recall` or `advise`.
 
-## 8. Schedule maintenance
+## 9. Schedule maintenance
 
 Run maintenance periodically, for example once a day from a cron job or scheduler:
 
 ```python
 await engine.consolidate()  # expires short-term memories, merges near-duplicates, decays stale lessons
-await engine.prune()        # hard-deletes old expired and superseded records
+await engine.prune()        # hard-deletes old expired, superseded, and retired records
 ```
 
 Without this, short-term memories stay active after they expire in storage. Recall already ignores them, but the database keeps growing.
 
-## 9. Connect marma to your framework
+## 10. Connect marma to your framework
 
 **Async frameworks (FastAPI, Starlette, aiohttp):** await the engine methods directly from your handlers.
 
@@ -144,7 +182,9 @@ result = run(engine.recall(scope, query))
 
 Create the engine after the process has started, not before a fork. With Gunicorn, avoid `--preload` for this reason.
 
-## 10. Shut down cleanly
+If your agent host supports the Model Context Protocol, you can skip custom integration and run the bundled `marma-mcp` server instead. It exposes recall, advice, writes, document ingestion, and maintenance for one configured scope. See [mcp.md](mcp.md).
+
+## 11. Shut down cleanly
 
 Close the engine when the process stops:
 
@@ -152,26 +192,27 @@ Close the engine when the process stops:
 await engine.close()
 ```
 
-## 11. Plan for data and privacy
+## 12. Plan for data and privacy
 
 - **Data leaves your infrastructure.** Remembered text and events are sent to the LLM and embedding providers. Check that this is acceptable for your data, and avoid writing secrets, credentials, or personal data that you can't send to a third party.
 - **The database is plaintext.** SQLite files are not encrypted. Use filesystem permissions and encrypted disks, and keep backups under the same controls as your other user data.
 - **Back up the database file.** Stop writes or use SQLite's backup API for a consistent copy.
-- **Deleting a user's data** means deleting by scope. `prune` only removes expired and superseded records, so plan explicit deletion if you need it for compliance.
+- **Deleting user data requires explicit IDs.** marma has no delete-by-scope API. List the records in the scope, then pass the IDs you own to `await engine.forget(scope, record_ids)`. Use `forget_document(scope, document_id)` to remove a document source and any memories left without active evidence. `prune` only removes old expired, superseded, and retired records, so plan explicit deletion if you need it for compliance.
 
-## 12. Test it before rolling out
+## 13. Test it before rolling out
 
 - Run `remember` and `recall` against a temporary database (`db_path` pointing at a temp file) in your test suite. Don't point tests at production data.
 - Use `llm=` and `embedder=` overrides in tests, so the suite doesn't call paid APIs. `marma`'s own test suite shows the pattern.
 - Start in shadow mode: write memories and log what `recall` would have returned, without changing the prompt, until the results look right.
 
-## 13. Operational checklist
+## 14. Operational checklist
 
 - [ ] Environment variables set, with the embedding model chosen and documented
 - [ ] Absolute `MARMA_DB_PATH` on a persistent volume
 - [ ] Engine created once per process and closed on shutdown
 - [ ] Scope mapping documented and used consistently
 - [ ] Writes triggered by outcomes, not every message
+- [ ] Document sources ingested through `ingest_document` / `schedule_document` or the CLI, with citations verified
 - [ ] `recall` or `advise` added to prompts, behind a feature flag
 - [ ] Daily `consolidate` and `prune` scheduled
 - [ ] Backups in place, and privacy review done for what gets sent to providers

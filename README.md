@@ -34,7 +34,8 @@ Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python
 | `MARMA_EMBEDDING_API_KEY` | API key for embeddings | falls back to `OPENAI_API_KEY` |
 | `MARMA_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |
 | `MARMA_EMBEDDING_BASE_URL` | OpenAI-compatible endpoint for embeddings | OpenAI |
-| `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` |
+| `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` for the default OpenAI model |
+| `MARMA_DOCUMENT_TOKEN_LIMIT` | Hard token budget per document source across LLM and embedding calls | `1000000` |
 | `MARMA_DB_PATH` | SQLite database file | `data/marma.db` |
 
 To create `envs/.env` from the bundled template, run `make env` and fill in
@@ -82,7 +83,7 @@ Drop an SOP, policy, contract, or note into marma to extract cited procedures. E
 is an independent source; Marma does not compare document versions or skip repeated content.
 Extracted procedures go through the normal memory reconciliation flow, which can match them
 to existing memories. Source text is retained for citations. Document support currently
-accepts `.md`/`.txt` text (no PDF/OCR yet).
+accepts `.md`/`.markdown`/`.txt` text (no PDF/OCR yet).
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
@@ -150,7 +151,7 @@ providers must honor the `max_completion_tokens` argument and should report usag
 processed document and toasts it when background processing finishes.
 
 The local demo console (`make run-ui`) also includes a **Documents** tab for uploading
-`.md`/`.txt` files or pasting text, inspecting stored sources and their rules, and asking
+`.md`/`.markdown`/`.txt` files or pasting text, inspecting stored sources and their rules, and asking
 citation-backed questions over uploaded documents.
 
 ## Using marma in your app
@@ -306,7 +307,7 @@ Run these periodically (for example from a cron job):
 
 ```python
 report = await engine.consolidate()  # expire, merge near-duplicates, decay stale rules
-deleted = await engine.prune()  # remove old expired and superseded records
+deleted = await engine.prune()  # remove old expired, superseded, and retired records
 ```
 
 Both accept an optional `scope` to limit them to one scope.
@@ -343,9 +344,9 @@ Point the host at an absolute `MARMA_DB_PATH` and a scope:
 ```
 
 The server exposes `recall`, `list_memories`, `advise`, `remember`, `store_memory`,
-`ingest_event`, `forget`, `consolidate`, and `prune`. See
-[docs/mcp.md](docs/mcp.md) for the full tool reference and host configs for OpenCode,
-Claude Desktop, and Cursor.
+`ingest_event`, `ingest_document`, `list_documents`, `read_source`, `forget`,
+`consolidate`, and `prune`. See [docs/mcp.md](docs/mcp.md) for the full tool reference
+and host configs for OpenCode, Claude Desktop, and Cursor.
 
 ## Customizing
 

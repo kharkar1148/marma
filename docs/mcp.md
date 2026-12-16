@@ -25,7 +25,8 @@ This installs the `marma-mcp` entry point. You can also run the module directly 
 ## Configure
 
 The server reads the same settings as the library (`OPENAI_API_KEY`, `MARMA_DB_PATH`,
-`MARMA_LLM_*`, `MARMA_EMBEDDING_*`) plus these scope defaults:
+`MARMA_LLM_*`, `MARMA_EMBEDDING_*`, `MARMA_DOCUMENT_TOKEN_LIMIT`) plus these scope
+defaults:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -49,12 +50,21 @@ working directory.
 | `store_memory` | Save something the user explicitly asked to keep. Never dropped. |
 | `ingest_event` | Send a structured app event through the same pipeline. |
 | `ingest_document` | Schedule an independent document source; poll `list_documents` for status and processing stats. Repeated content is processed again and reconciled with existing memories. |
+| `list_documents` | List document sources in the configured scope, including status, rule counts, and processing stats. |
+| `read_source` | Read a cited document chunk by document id and chunk id. |
 | `forget` | Delete memories by id. Destructive. |
 | `consolidate` | Expire, merge near-duplicates, and decay stale memories. |
-| `prune` | Remove old expired and superseded memories. Destructive. |
+| `prune` | Remove old expired, superseded, and retired memories. Destructive. |
 
 The server sends its workflow guidance to the host as MCP instructions: recall before
 acting, remember only durable outcomes, and use `store_memory` for explicit requests.
+
+Document-backed procedures are cited on `recall` hits. The `recall` result includes the
+formatted `context` block and structured hits with evidence (`document_id`, `chunk_id`,
+`quote`, `section`, `document_title`). Use `read_source` to read the cited passage, and
+`list_documents` to inspect sources the server has ingested. MCP `ingest_document` accepts
+text only; use the CLI (`marma docs add|list|show|remove`) for files, folders, and
+`forget_document`.
 
 ## Host configuration
 
