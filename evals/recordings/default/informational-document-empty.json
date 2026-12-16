@@ -1,0 +1,11 @@
+{
+  "case_id": "informational-document-empty",
+  "calls": [
+    {
+      "response_model": "CompiledProcedures",
+      "response": {
+        "procedures": []
+      }
+    }
+  ]
+}

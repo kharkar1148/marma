@@ -37,8 +37,10 @@ def create_engine(
         store=store,
         llm=llm_provider,
         embedder=embedding_provider,
+        documents=store,
         salience=salience,
         reconciliation=reconciliation,
         ranking=ranking,
         maintenance=maintenance,
+        document_token_limit=config.document_token_limit,
     )

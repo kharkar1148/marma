@@ -16,6 +16,7 @@ class FakeLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         assert response_model is type(self.response)
         return self.response

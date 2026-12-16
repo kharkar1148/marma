@@ -1,16 +1,39 @@
+import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from marma import maintenance
+from marma.documents import (
+    MAX_DOCUMENT_CHARS,
+    MAX_DOCUMENT_CHUNKS,
+    ChunkDraft,
+    DocumentForgetResult,
+    DocumentIngestResult,
+    DocumentSummary,
+    ProcedureCandidate,
+    chunk_text,
+    compile_chunk,
+    normalize_document_text,
+    slugify,
+)
+from marma.errors import ConfigurationError, DocumentTokenLimitExceeded
 from marma.maintenance import ConsolidationReport, MaintenanceConfig
 from marma.models import (
+    DocumentChunk,
+    DocumentKind,
+    DocumentProcessingStats,
+    DocumentSource,
     EventPayload,
     ExplicitMemory,
     Horizon,
+    MemoryEvidence,
     MemoryLink,
     MemoryLinkType,
     MemoryStatus,
@@ -19,7 +42,7 @@ from marma.models import (
     WisdomCandidate,
     WisdomRecord,
 )
-from marma.protocols import EmbeddingProvider, LLMProvider, MemoryStore
+from marma.protocols import DocumentStore, EmbeddingProvider, LLMProvider, MemoryStore
 from marma.ranking import RankingConfig, reciprocal_rank_fusion, score_records
 from marma.reconciliation import (
     PendingCandidate,
@@ -33,11 +56,20 @@ from marma.reconciliation import (
 from marma.salience import SalienceGate, event_to_text
 from marma.synthesis import Recommendation, synthesize
 from marma.tags import ALLOWED_TAGS
+from marma.token_budget import (
+    DEFAULT_DOCUMENT_TOKEN_LIMIT,
+    MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL,
+    estimate_embedding_tokens,
+    estimate_prompt_tokens,
+)
+from marma.usage import reset_usage_sink, set_usage_sink
 
 logger = logging.getLogger(__name__)
 
 MAX_MEMORY_CHARS = 500
 MAX_TAGS_PER_MEMORY = 4
+DOCUMENT_RECONCILIATION_BATCH_SIZE = 50
+MAX_CONCURRENT_DOCUMENT_TASKS = 10
 
 EXPLICIT_MEMORY_PROMPT = """The user explicitly asked to remember the text you receive.
 Return one faithful, concrete specific memory. Preserve named products, services,
@@ -68,6 +100,82 @@ class IngestResult(BaseModel):
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class _StagedDocument:
+    scope: Scope
+    document: DocumentSource
+    chunks: Sequence[DocumentChunk]
+
+
+class _DocumentAborted(Exception):
+    """Raised internally when a document is deleted while still processing."""
+
+
+class _MeteredLLM:
+    """Meter document LLM calls and refuse requests that exceed the token budget."""
+
+    def __init__(
+        self,
+        inner: LLMProvider,
+        stats: DocumentProcessingStats,
+        *,
+        token_limit: int,
+    ) -> None:
+        self._inner = inner
+        self._stats = stats
+        self._token_limit = token_limit
+
+    async def extract[T: BaseModel](
+        self,
+        *,
+        messages: Sequence[Mapping[str, str]],
+        response_model: type[T],
+        max_completion_tokens: int | None = None,
+    ) -> T:
+        prompt_reserve = estimate_prompt_tokens(messages, response_model)
+        remaining = self._token_limit - self._stats.total_tokens
+        completion_limit = min(
+            MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL,
+            remaining - prompt_reserve,
+            (
+                max_completion_tokens
+                if max_completion_tokens is not None
+                else MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL
+            ),
+        )
+        if completion_limit < 1:
+            raise DocumentTokenLimitExceeded(
+                f"Document token limit ({self._token_limit:,}) reached; "
+                f"{self._stats.total_tokens:,} tokens used and the next request "
+                f"needs an input reserve of about {prompt_reserve:,} tokens."
+            )
+
+        tokens_before = self._stats.total_tokens
+        self._stats.llm_calls += 1
+        token = set_usage_sink(self._stats)
+        try:
+            response = await self._inner.extract(
+                messages=messages,
+                response_model=response_model,
+                max_completion_tokens=completion_limit,
+            )
+        finally:
+            reset_usage_sink(token)
+
+        if self._stats.total_tokens == tokens_before:
+            # Charge the full reserved output limit when actual usage is unavailable.
+            self._stats.prompt_tokens += prompt_reserve
+            self._stats.completion_tokens += completion_limit
+            self._stats.total_tokens += prompt_reserve + completion_limit
+            self._stats.token_usage_estimated = True
+        if self._stats.total_tokens > self._token_limit:
+            raise DocumentTokenLimitExceeded(
+                f"Document used {self._stats.total_tokens:,} tokens, exceeding its "
+                f"configured limit of {self._token_limit:,}."
+            )
+        return response
 
 
 def _clean_tags(tags: Sequence[str]) -> list[str]:
@@ -110,26 +218,88 @@ class MarmaEngine:
         store: MemoryStore,
         llm: LLMProvider,
         embedder: EmbeddingProvider,
+        documents: DocumentStore | None = None,
         salience: SalienceGate | None = None,
         reconciliation: ReconciliationConfig | None = None,
         ranking: RankingConfig | None = None,
         maintenance: MaintenanceConfig | None = None,
         clock: Callable[[], datetime] = _utc_now,
+        document_token_limit: int = DEFAULT_DOCUMENT_TOKEN_LIMIT,
     ) -> None:
         self._store = store
         self._llm = llm
         self._embedder = embedder
+        if documents is not None:
+            self._documents: DocumentStore | None = documents
+        elif isinstance(store, DocumentStore):
+            self._documents = store
+        else:
+            self._documents = None
         self._salience = salience or SalienceGate()
         self._reconciliation = reconciliation or ReconciliationConfig()
         self._ranking = ranking or RankingConfig()
         self._maintenance = maintenance or MaintenanceConfig()
         self._clock = clock
+        if document_token_limit < 1:
+            raise ValueError("document_token_limit must be a positive integer")
+        self._document_token_limit = document_token_limit
+        self._background_tasks: set[asyncio.Task[DocumentIngestResult | None]] = set()
+        self._document_tasks: dict[str, asyncio.Task[DocumentIngestResult | None]] = {}
+        self._document_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOCUMENT_TASKS)
+
+    def _require_documents(self) -> DocumentStore:
+        if self._documents is None:
+            raise ConfigurationError("This memory store does not support document provenance.")
+        return self._documents
+
+    async def _ensure_document_processing(self, document_id: str) -> None:
+        documents = self._require_documents()
+        current = await documents.get_document(document_id)
+        if current is None or current.status != "processing":
+            raise _DocumentAborted(document_id)
+
+    async def _attach_evidence(
+        self,
+        memory_id: str,
+        *,
+        origin_kind: Literal["manual", "event", "experience", "legacy"],
+        source_id: str,
+        created_at: datetime,
+    ) -> None:
+        if self._documents is None:
+            return
+        await self._documents.attach_evidence(
+            MemoryEvidence(
+                memory_id=memory_id,
+                origin_kind=origin_kind,
+                source_id=source_id,
+                created_at=created_at,
+            )
+        )
 
     async def close(self) -> None:
+        await self._drain_background_tasks()
         await self._store.close()
 
-    async def advise(self, scope: Scope, situation: str, limit: int = 5) -> Recommendation | None:
-        hits = await self.recall(scope, situation, limit=limit)
+    async def _drain_background_tasks(self) -> None:
+        tasks = list(self._background_tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def wait_for_documents(self) -> None:
+        """Wait for scheduled document processing to finish in this process."""
+        await self._drain_background_tasks()
+
+    async def advise(
+        self,
+        scope: Scope,
+        situation: str,
+        limit: int = 5,
+        *,
+        hits: Sequence[RecallHit] | None = None,
+    ) -> Recommendation | None:
+        if hits is None:
+            hits = await self.recall(scope, situation, limit=limit)
         if not hits:
             return None
         return await synthesize(self._llm, situation, hits)
@@ -196,9 +366,14 @@ class MarmaEngine:
             enriched.specific_anchors if enriched is not None else (),
             text,
         )
-        record = _new_record(scope, candidate, self._clock())
+        now = self._clock()
+        record = _new_record(scope, candidate, now)
         embedding = (await self._embedder.embed([candidate.trigger_condition]))[0]
         await self._store.add(record, embedding)
+        manual_source = uuid4().hex
+        await self._attach_evidence(
+            record.id, origin_kind="manual", source_id=manual_source, created_at=now
+        )
         if generalize and enriched is not None and enriched.generic is not None:
             generic = enriched.generic.model_copy(
                 update={
@@ -206,7 +381,11 @@ class MarmaEngine:
                     "salience": max(enriched.generic.salience, candidate.salience),
                 }
             )
-            await self._reconcile_generic(scope, generic, record.id)
+            generic_id = await self._reconcile_generic(scope, generic, record.id)
+            if generic_id is not None:
+                await self._attach_evidence(
+                    generic_id, origin_kind="manual", source_id=manual_source, created_at=now
+                )
         return record
 
     async def _enrich_explicit(
@@ -295,18 +474,21 @@ class MarmaEngine:
             )
             record = _new_record(scope, candidate, now)
             await self._store.add(record, embedding)
+            await self._attach_evidence(
+                record.id, origin_kind="manual", source_id=uuid4().hex, created_at=now
+            )
             ids.append(record.id)
         return ids
 
     async def ingest_event(self, event: EventPayload) -> IngestResult:
         if not self._salience.allows_event(event):
             return IngestResult(skipped_reason="salience")
-        return await self._ingest_text(event.scope, event_to_text(event))
+        return await self._ingest_text(event.scope, event_to_text(event), origin_kind="event")
 
     async def remember(self, scope: Scope, text: str) -> IngestResult:
         if not self._salience.allows_text(text):
             return IngestResult(skipped_reason="salience")
-        return await self._ingest_text(scope, text)
+        return await self._ingest_text(scope, text, origin_kind="experience")
 
     async def recall(self, scope: Scope, query: str, limit: int = 5) -> list[RecallHit]:
         if not query.strip() or limit <= 0:
@@ -330,6 +512,14 @@ class MarmaEngine:
         ranked.sort(key=lambda pair: pair[1], reverse=True)
         ranked = ranked[:limit]
 
+        evidence_by_memory: dict[str, list[MemoryEvidence]] = {}
+        if self._documents is not None and ranked:
+            evidence_rows = await self._documents.list_evidence(
+                [record_id for record_id, _ in ranked]
+            )
+            for evidence in evidence_rows:
+                evidence_by_memory.setdefault(evidence.memory_id, []).append(evidence)
+
         hits: list[RecallHit] = []
         for record_id, score in ranked:
             in_vector = record_id in vector_ids
@@ -337,10 +527,508 @@ class MarmaEngine:
             source: Literal["vector", "lexical", "hybrid"] = (
                 "hybrid" if in_vector and in_lexical else "vector" if in_vector else "lexical"
             )
-            hits.append(RecallHit(record=records[record_id], score=score, source=source))
+            hits.append(
+                RecallHit(
+                    record=records[record_id],
+                    score=score,
+                    source=source,
+                    evidence=evidence_by_memory.get(record_id, []),
+                )
+            )
         return hits
 
-    async def _ingest_text(self, scope: Scope, text: str) -> IngestResult:
+    async def ingest_document(
+        self,
+        scope: Scope,
+        *,
+        title: str,
+        text: str,
+        document_key: str | None = None,
+        kind: DocumentKind = DocumentKind.SOP,
+        source_uri: str | None = None,
+        effective_at: datetime | None = None,
+    ) -> DocumentIngestResult:
+        """Store an independent source, then compile it into cited procedures."""
+        staged = await self._stage_document(
+            scope,
+            title=title,
+            text=text,
+            document_key=document_key,
+            kind=kind,
+            source_uri=source_uri,
+            effective_at=effective_at,
+        )
+        return await self._process_document(staged)
+
+    async def schedule_document(
+        self,
+        scope: Scope,
+        *,
+        title: str,
+        text: str,
+        document_key: str | None = None,
+        kind: DocumentKind = DocumentKind.SOP,
+        source_uri: str | None = None,
+        effective_at: datetime | None = None,
+    ) -> DocumentIngestResult:
+        """Persist an independent document source and process it in the background.
+
+        Returns as soon as the source and chunks are stored. Poll
+        ``get_document`` or ``list_documents`` for the processing status
+        (``pending`` -> ``processing`` -> ``ready`` / ``failed``).
+        """
+        staged = await self._stage_document(
+            scope,
+            title=title,
+            text=text,
+            document_key=document_key,
+            kind=kind,
+            source_uri=source_uri,
+            effective_at=effective_at,
+        )
+        self._launch_background(staged)
+        document = staged.document
+        return DocumentIngestResult(
+            document_id=document.id,
+            document_key=document.document_key,
+            status="scheduled",
+        )
+
+    async def resume_pending_documents(self) -> int:
+        """Resume source documents left unfinished by a previous process."""
+        documents = self._require_documents()
+        unfinished = await documents.unfinished_documents()
+        resumed = 0
+        for document in unfinished:
+            if document.id in self._document_tasks:
+                continue
+            if document.status == "processing":
+                await documents.update_document_status(
+                    document.id,
+                    "failed",
+                    error=(
+                        "Processing was interrupted by a restart; "
+                        "re-upload the document to retry."
+                    ),
+                )
+                continue
+            staged = _StagedDocument(
+                scope=document.scope,
+                document=document,
+                chunks=await documents.list_chunks(document.id),
+            )
+            self._launch_background(staged)
+            resumed += 1
+        return resumed
+
+    def _launch_background(self, staged: _StagedDocument) -> None:
+        document_id = staged.document.id
+        if document_id in self._document_tasks:
+            return
+        task: asyncio.Task[DocumentIngestResult | None] = asyncio.create_task(
+            self._run_background(staged)
+        )
+        self._document_tasks[document_id] = task
+        self._background_tasks.add(task)
+
+        def _cleanup(done: asyncio.Task[DocumentIngestResult | None]) -> None:
+            self._background_tasks.discard(done)
+            if self._document_tasks.get(document_id) is done:
+                self._document_tasks.pop(document_id, None)
+
+        task.add_done_callback(_cleanup)
+
+    async def _run_background(self, staged: _StagedDocument) -> DocumentIngestResult | None:
+        async with self._document_semaphore:
+            try:
+                return await self._process_document(staged)
+            except _DocumentAborted:
+                logger.info(
+                    "Background document processing aborted for %s (%s): document deleted",
+                    staged.document.document_key,
+                    staged.document.id,
+                )
+                return None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Background document processing failed for %s (%s)",
+                    staged.document.document_key,
+                    staged.document.id,
+                )
+                return None
+            finally:
+                if self._document_tasks.get(staged.document.id) is asyncio.current_task():
+                    self._document_tasks.pop(staged.document.id, None)
+
+    async def _stage_document(
+        self,
+        scope: Scope,
+        *,
+        title: str,
+        text: str,
+        document_key: str | None,
+        kind: DocumentKind,
+        source_uri: str | None,
+        effective_at: datetime | None,
+    ) -> _StagedDocument:
+        documents = self._require_documents()
+        normalized = normalize_document_text(text)
+        if not normalized:
+            raise ValueError("Document text is empty.")
+        if len(normalized) > MAX_DOCUMENT_CHARS:
+            raise ValueError(f"Document must be {MAX_DOCUMENT_CHARS} characters or fewer.")
+        clean_title = title.strip()
+        if not clean_title:
+            raise ValueError("Document title is required.")
+        key = slugify(document_key) if document_key else slugify(clean_title)
+        drafts = chunk_text(normalized)
+        if not drafts:
+            raise ValueError("Document text is empty.")
+        if len(drafts) > MAX_DOCUMENT_CHUNKS:
+            raise ValueError(f"Document has more than {MAX_DOCUMENT_CHUNKS} chunks.")
+
+        now = self._clock()
+        document = DocumentSource(
+            scope=scope,
+            document_key=key,
+            title=clean_title,
+            kind=kind,
+            source_uri=source_uri,
+            effective_at=effective_at,
+            ingested_at=now,
+            status="pending",
+        )
+        chunks = [
+            DocumentChunk(
+                document_id=document.id,
+                ordinal=ordinal,
+                text=draft.text,
+                section=draft.section,
+            )
+            for ordinal, draft in enumerate(drafts)
+        ]
+
+        await documents.add_document(document, chunks)
+        return _StagedDocument(
+            scope=scope,
+            document=document,
+            chunks=chunks,
+        )
+
+    async def _process_document(self, staged: _StagedDocument) -> DocumentIngestResult:
+        documents = self._require_documents()
+        scope = staged.scope
+        document = staged.document
+        now = self._clock()
+        started = time.perf_counter()
+        stats = DocumentProcessingStats(chunks_total=len(staged.chunks))
+        meter = _MeteredLLM(
+            self._llm, stats, token_limit=self._document_token_limit
+        )
+        result = DocumentIngestResult(
+            document_id=document.id,
+            document_key=document.document_key,
+            status="ingested",
+        )
+        logger.info(
+            "Processing document %s (%s): %d chunk(s)",
+            document.document_key,
+            document.title,
+            stats.chunks_total,
+        )
+        await documents.update_document_status(document.id, "processing")
+        try:
+            await self._ensure_document_processing(document.id)
+            compiled: list[tuple[ProcedureCandidate, DocumentChunk]] = []
+            seen: set[str] = set()
+            for ordinal, chunk in enumerate(staged.chunks, start=1):
+                await self._ensure_document_processing(document.id)
+                candidates = await compile_chunk(
+                    meter,
+                    title=document.title,
+                    kind=document.kind,
+                    chunk=ChunkDraft(text=chunk.text, section=chunk.section),
+                    allowed_tags=ALLOWED_TAGS,
+                )
+                for extracted in candidates:
+                    dedupe_key = extracted.rule_key or (
+                        f"{extracted.trigger_condition.casefold()}|"
+                        f"{extracted.lesson.casefold()}"
+                    )
+                    if dedupe_key in seen:
+                        continue
+                    seen.add(dedupe_key)
+                    compiled.append((extracted, chunk))
+                stats.chunks_processed = ordinal
+                stats.procedures_extracted = len(compiled)
+                logger.info(
+                    "Document %s: chunk %d/%d done "
+                    "(%d procedures, %d LLM calls, %d tokens)",
+                    document.document_key,
+                    ordinal,
+                    stats.chunks_total,
+                    stats.procedures_extracted,
+                    stats.llm_calls,
+                    stats.total_tokens,
+                )
+
+            result.status = "ingested" if compiled else "empty"
+
+            if compiled:
+                await self._ensure_document_processing(document.id)
+                allowed = _allowlist(ALLOWED_TAGS)
+                embedding_texts = [candidate.trigger_condition for candidate, _ in compiled]
+                embedding_reserve = estimate_embedding_tokens(embedding_texts)
+                if stats.total_tokens + embedding_reserve > self._document_token_limit:
+                    raise DocumentTokenLimitExceeded(
+                        f"Document token limit ({self._document_token_limit:,}) would be "
+                        f"exceeded by embedding inputs: {stats.total_tokens:,} tokens used, "
+                        f"about {embedding_reserve:,} tokens requested."
+                    )
+                stats.embedding_calls += 1
+                stats.embedded_texts += len(compiled)
+                tokens_before_embedding = stats.total_tokens
+                usage_token = set_usage_sink(stats)
+                try:
+                    embeddings = await self._embedder.embed(embedding_texts)
+                finally:
+                    reset_usage_sink(usage_token)
+                if stats.total_tokens == tokens_before_embedding:
+                    # Custom embedders without usage metadata are charged the estimate.
+                    stats.embedding_tokens += embedding_reserve
+                    stats.total_tokens += embedding_reserve
+                    stats.token_usage_estimated = True
+                if stats.total_tokens > self._document_token_limit:
+                    raise DocumentTokenLimitExceeded(
+                        f"Document used {stats.total_tokens:,} tokens, exceeding its "
+                        f"configured limit of {self._document_token_limit:,}."
+                    )
+                pending_with_evidence: list[
+                    tuple[PendingCandidate, MemoryEvidence, str | None]
+                ] = []
+                for index, ((procedure, chunk), embedding) in enumerate(
+                    zip(compiled, embeddings, strict=True)
+                ):
+                    wisdom_candidate = WisdomCandidate(
+                        trigger_condition=procedure.trigger_condition,
+                        lesson=procedure.lesson,
+                        salience=procedure.salience,
+                        tags=_choose_tags(procedure.tags, allowed),
+                    )
+                    evidence = MemoryEvidence(
+                        memory_id="",
+                        origin_kind="document",
+                        source_id=document.id,
+                        document_id=document.id,
+                        chunk_id=chunk.id,
+                        quote=procedure.quote,
+                        section=procedure.section or chunk.section,
+                        document_title=document.title,
+                        created_at=now,
+                    )
+                    pending = PendingCandidate(
+                        index=index,
+                        candidate=wisdom_candidate,
+                        abstraction_level=0,
+                        embedding=list(embedding),
+                        neighbors=await self._find_neighbors(scope, embedding, 0),
+                    )
+                    pending_with_evidence.append((pending, evidence, procedure.rule_key))
+
+                to_reconcile = [
+                    pending for pending, _, _ in pending_with_evidence if pending.neighbors
+                ]
+                decisions: dict[int, ReconciliationDecision] = {}
+                for start in range(0, len(to_reconcile), DOCUMENT_RECONCILIATION_BATCH_SIZE):
+                    batch = to_reconcile[
+                        start : start + DOCUMENT_RECONCILIATION_BATCH_SIZE
+                    ]
+                    decisions.update(await decide_actions(meter, batch))
+                memory_result = IngestResult()
+                for pending, evidence, rule_key in pending_with_evidence:
+                    await self._ensure_document_processing(document.id)
+                    decision = validate_decision(decisions.get(pending.index), pending)
+                    if decision.action == ReconciliationAction.UPDATE:
+                        decision = decision.model_copy(
+                            update={"action": ReconciliationAction.SUPERSEDE}
+                        )
+                    if decision.action == ReconciliationAction.NOOP:
+                        target = await self._store.get(decision.target_id or "")
+                        if target is not None and not await documents.list_evidence(
+                            [target.id], active_only=False
+                        ):
+                            await self._ensure_document_processing(document.id)
+                            await documents.attach_evidence(
+                                MemoryEvidence(
+                                    memory_id=target.id,
+                                    origin_kind="legacy",
+                                    source_id=target.id,
+                                    created_at=now,
+                                )
+                            )
+                    memory_id = await self._apply(
+                        scope,
+                        pending,
+                        decision,
+                        now,
+                        memory_result,
+                        rule_key=rule_key,
+                    )
+                    if memory_id is not None:
+                        await self._ensure_document_processing(document.id)
+                        await documents.attach_evidence(
+                            evidence.model_copy(update={"memory_id": memory_id})
+                        )
+                result.created.extend(memory_result.added)
+                result.unchanged.extend(memory_result.unchanged)
+                result.superseded.extend(memory_result.superseded)
+
+        except _DocumentAborted:
+            logger.info(
+                "Document %s (%s) was deleted during processing; aborting",
+                document.document_key,
+                document.id,
+            )
+            return result
+        except Exception as exc:
+            stats.duration_seconds = round(time.perf_counter() - started, 3)
+            error = f"{type(exc).__name__}: {exc}"
+            await documents.update_document_status(
+                document.id, "failed", error=error[:1000], stats=stats
+            )
+            logger.error(
+                "Document %s failed after %d/%d chunks, %d LLM calls, %d tokens "
+                "in %.2fs: %s",
+                document.document_key,
+                stats.chunks_processed,
+                stats.chunks_total,
+                stats.llm_calls,
+                stats.total_tokens,
+                stats.duration_seconds,
+                error,
+            )
+            raise
+        stats.duration_seconds = round(time.perf_counter() - started, 3)
+        result.stats = stats
+        await documents.update_document_status(document.id, "ready", stats=stats)
+        logger.info(
+            "Processed document %s: %d/%d chunks, %d procedures, %d LLM calls, "
+            "%d tokens (%d prompt, %d completion), %d embedding calls (%d texts) "
+            "in %.2fs",
+            document.document_key,
+            stats.chunks_processed,
+            stats.chunks_total,
+            stats.procedures_extracted,
+            stats.llm_calls,
+            stats.total_tokens,
+            stats.prompt_tokens,
+            stats.completion_tokens,
+            stats.embedding_calls,
+            stats.embedded_texts,
+            stats.duration_seconds,
+        )
+        return result
+
+    async def list_documents(self, scope: Scope) -> list[DocumentSummary]:
+        documents = self._require_documents()
+        summaries: list[DocumentSummary] = []
+        for document in await documents.list_documents(scope):
+            records = await documents.memories_from_document(document.id)
+            rule_count = sum(1 for record in records if record.status == MemoryStatus.ACTIVE)
+            summaries.append(
+                DocumentSummary(
+                    document_id=document.id,
+                    document_key=document.document_key,
+                    title=document.title,
+                    kind=document.kind,
+                    effective_at=document.effective_at,
+                    ingested_at=document.ingested_at,
+                    status=document.status,
+                    error=document.error,
+                    rule_count=rule_count,
+                    stats=document.stats,
+                )
+            )
+        return summaries
+
+    async def get_document(self, scope: Scope, document_id: str) -> DocumentSource | None:
+        documents = self._require_documents()
+        document = await documents.get_document(document_id)
+        if document is None or document.scope != scope:
+            return None
+        return document
+
+    async def read_source(
+        self, scope: Scope, document_id: str, chunk_id: str
+    ) -> tuple[DocumentSource, DocumentChunk] | None:
+        documents = self._require_documents()
+        document = await self.get_document(scope, document_id)
+        if document is None:
+            return None
+        chunk = await documents.get_chunk(chunk_id)
+        if chunk is None or chunk.document_id != document.id:
+            return None
+        return document, chunk
+
+    async def list_document_chunks(
+        self, scope: Scope, document_id: str
+    ) -> list[DocumentChunk]:
+        documents = self._require_documents()
+        if await self.get_document(scope, document_id) is None:
+            return []
+        return await documents.list_chunks(document_id)
+
+    async def list_document_memories(
+        self, scope: Scope, document_id: str
+    ) -> list[WisdomRecord]:
+        documents = self._require_documents()
+        if await self.get_document(scope, document_id) is None:
+            return []
+        return await documents.memories_from_document(document_id)
+
+    async def forget_document(
+        self, scope: Scope, document_id: str
+    ) -> DocumentForgetResult:
+        documents = self._require_documents()
+        document = await documents.get_document(document_id)
+        if document is None or document.scope != scope:
+            return DocumentForgetResult(document_id=document_id)
+        task = self._document_tasks.pop(document_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        affected_ids, evidence_removed = await documents.delete_document_evidence(document_id)
+        memories_deleted = 0
+        for memory_id in affected_ids:
+            remaining = await documents.list_evidence([memory_id], active_only=True)
+            if remaining:
+                continue
+            record = await self._store.get(memory_id)
+            if record is None:
+                continue
+            await self._store.delete([memory_id])
+            memories_deleted += 1
+        await documents.delete_document(document_id)
+        return DocumentForgetResult(
+            document_id=document_id,
+            memories_deleted=memories_deleted,
+            evidence_removed=evidence_removed,
+        )
+
+    async def _ingest_text(
+        self,
+        scope: Scope,
+        text: str,
+        *,
+        origin_kind: Literal["experience", "event"] = "experience",
+    ) -> IngestResult:
         extracted = await extract_candidates(self._llm, text)
         to_embed: list[tuple[WisdomCandidate, Literal[0, 1], int | None]] = []
         generic_parent: dict[int, int] = {}
@@ -385,6 +1073,7 @@ class MarmaEngine:
 
         result = IngestResult()
         now = self._clock()
+        source_id = uuid4().hex
         resolved_ids: dict[int, str] = {}
         for item in pending:
             if item.abstraction_level != 0:
@@ -393,6 +1082,9 @@ class MarmaEngine:
             record_id = await self._apply(scope, item, decision, now, result)
             if record_id is not None:
                 resolved_ids[item.index] = record_id
+                await self._attach_evidence(
+                    record_id, origin_kind=origin_kind, source_id=source_id, created_at=now
+                )
         for item in pending:
             if item.abstraction_level != 1:
                 continue
@@ -400,7 +1092,13 @@ class MarmaEngine:
             if specific_id is None:
                 continue
             decision = validate_decision(decisions.get(item.index), item)
-            await self._apply(scope, item, decision, now, result, supported_by=specific_id)
+            generic_id = await self._apply(
+                scope, item, decision, now, result, supported_by=specific_id
+            )
+            if generic_id is not None:
+                await self._attach_evidence(
+                    generic_id, origin_kind=origin_kind, source_id=source_id, created_at=now
+                )
         return result
 
     async def _find_neighbors(
@@ -426,6 +1124,7 @@ class MarmaEngine:
         result: IngestResult,
         *,
         supported_by: str | None = None,
+        rule_key: str | None = None,
     ) -> str | None:
         if decision.action == ReconciliationAction.ADD:
             record = _new_record(
@@ -434,6 +1133,7 @@ class MarmaEngine:
                 now,
                 abstraction_level=item.abstraction_level,
                 supported_by=supported_by,
+                rule_key=rule_key,
             )
             await self._store.add(record, item.embedding)
             result.added.append(record.id)
@@ -450,6 +1150,7 @@ class MarmaEngine:
                     "lesson": item.candidate.lesson,
                     "salience": max(target.salience, item.candidate.salience),
                     "links": _add_support_link(target.links, supported_by),
+                    "rule_key": target.rule_key or rule_key,
                 }
             )
             await self._store.update(updated, item.embedding)
@@ -462,6 +1163,7 @@ class MarmaEngine:
                 now,
                 abstraction_level=item.abstraction_level,
                 supported_by=supported_by,
+                rule_key=rule_key,
             )
             await self._store.add(record, item.embedding)
             superseded = target.model_copy(
@@ -480,7 +1182,10 @@ class MarmaEngine:
             return record.id
         elif decision.action == ReconciliationAction.NOOP:
             unchanged = _reinforce(target, now).model_copy(
-                update={"links": _add_support_link(target.links, supported_by)}
+                update={
+                    "links": _add_support_link(target.links, supported_by),
+                    "rule_key": target.rule_key or rule_key,
+                }
             )
             await self._store.update(unchanged)
             result.unchanged.append(target.id)
@@ -540,6 +1245,7 @@ def _new_record(
     *,
     abstraction_level: Literal[0, 1] = 0,
     supported_by: str | None = None,
+    rule_key: str | None = None,
 ) -> WisdomRecord:
     if candidate.ttl_seconds is not None:
         horizon = Horizon.SHORT_TERM
@@ -559,6 +1265,7 @@ def _new_record(
         expires_at=expires_at,
         abstraction_level=abstraction_level,
         links=_add_support_link([], supported_by),
+        rule_key=rule_key,
     )
 
 

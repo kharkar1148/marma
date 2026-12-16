@@ -18,7 +18,7 @@ from marma.engine import MarmaEngine
 from marma.factory import create_engine
 from marma.formatting import format_recall
 from marma.mcp.settings import MarmaMCPSettings
-from marma.models import EventPayload, Scope, WisdomRecord
+from marma.models import DocumentKind, EventPayload, MemoryEvidence, Scope, WisdomRecord
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ marma is a long-term procedural memory.
   happened, or `store_memory` when the user explicitly asks you to remember something.
 - Call `advise` when you want a synthesized recommendation built from stored lessons.
 - Use `list_memories` to inspect what is stored and `forget` to remove records.
+- `recall` includes source citations on document-backed procedures. Use `list_documents`
+  and `read_source` to inspect document-backed rules and read their cited source passages.
 - Memories are isolated to the scope configured for this server process.
 """
 
@@ -41,8 +43,24 @@ def _clamp_limit(limit: int) -> int:
     return max(1, min(limit, MAX_RECALL_LIMIT))
 
 
-def _record_summary(record: WisdomRecord) -> dict[str, Any]:
+def _evidence_summary(evidence: MemoryEvidence) -> dict[str, Any]:
     return {
+        "origin_kind": evidence.origin_kind,
+        "source_id": evidence.source_id,
+        "document_id": evidence.document_id,
+        "chunk_id": evidence.chunk_id,
+        "quote": evidence.quote,
+        "section": evidence.section,
+        "page": evidence.page,
+        "document_title": evidence.document_title,
+        "active": evidence.active,
+    }
+
+
+def _record_summary(
+    record: WisdomRecord, *, evidence: list[MemoryEvidence] | None = None
+) -> dict[str, Any]:
+    summary: dict[str, Any] = {
         "id": record.id,
         "trigger_condition": record.trigger_condition,
         "lesson": record.lesson,
@@ -51,10 +69,14 @@ def _record_summary(record: WisdomRecord) -> dict[str, Any]:
         "horizon": record.horizon.value,
         "status": record.status.value,
         "reinforcement_count": record.reinforcement_count,
+        "rule_key": record.rule_key,
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
         "expires_at": record.expires_at.isoformat() if record.expires_at else None,
     }
+    if evidence is not None:
+        summary["evidence"] = [_evidence_summary(item) for item in evidence if item.active]
+    return summary
 
 
 def _scope(settings: MarmaMCPSettings) -> Scope:
@@ -76,6 +98,7 @@ def build_server(
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer[None]) -> AsyncIterator[None]:
+        await active_engine.resume_pending_documents()
         try:
             yield
         finally:
@@ -98,7 +121,11 @@ def build_server(
         return {
             "context": format_recall(hits, style=style),
             "hits": [
-                {"score": hit.score, "source": hit.source, **_record_summary(hit.record)}
+                {
+                    "score": hit.score,
+                    "source": hit.source,
+                    **_record_summary(hit.record, evidence=hit.evidence),
+                }
                 for hit in hits
             ],
         }
@@ -183,6 +210,53 @@ def build_server(
             occurred_at=datetime.fromisoformat(occurred_at) if occurred_at else None,
         )
         result = await active_engine.ingest_event(event)
+        return result.model_dump()
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def list_documents() -> dict[str, Any]:
+        """List independent document sources in this scope."""
+        documents = await active_engine.list_documents(_scope(active_settings))
+        return {
+            "count": len(documents),
+            "documents": [document.model_dump(mode="json") for document in documents],
+        }
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+    async def read_source(document_id: str, chunk_id: str) -> dict[str, Any]:
+        """Read a cited document chunk by document id and chunk id."""
+        result = await active_engine.read_source(
+            _scope(active_settings), document_id, chunk_id
+        )
+        if result is None:
+            return {"found": False, "document": None, "chunk": None}
+        document, chunk = result
+        return {
+            "found": True,
+            "document": document.model_dump(mode="json"),
+            "chunk": chunk.model_dump(mode="json"),
+        }
+
+    @mcp.tool()
+    async def ingest_document(
+        title: str,
+        text: str,
+        document_key: str | None = None,
+        kind: str = DocumentKind.SOP.value,
+    ) -> dict[str, Any]:
+        """Schedule an independent document source for procedure extraction.
+
+        Returns immediately with status `scheduled`; poll `list_documents` for the
+        source's processing status (`pending`, `processing`, `ready`, or `failed`).
+        Repeated uploads are processed independently and reconciled against memories.
+        Prefer the CLI for files.
+        """
+        result = await active_engine.schedule_document(
+            _scope(active_settings),
+            title=title,
+            text=text,
+            document_key=document_key,
+            kind=DocumentKind(kind.lower()),
+        )
         return result.model_dump()
 
     @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True))

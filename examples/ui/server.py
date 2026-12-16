@@ -12,18 +12,28 @@ use a different file (for example, a temporary one for smoke tests).
 """
 
 import asyncio
+import json
+import logging
 import os
 import threading
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, abort, jsonify, request, send_from_directory
 from sqlalchemy import create_engine as create_sync_engine
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from werkzeug.exceptions import HTTPException
 
-from marma import EventPayload, MarmaSettings, Scope, create_engine, event_to_text, format_recall
+from marma import (
+    DocumentKind,
+    EventPayload,
+    MarmaSettings,
+    Scope,
+    create_engine,
+    event_to_text,
+    format_recall,
+)
 from marma.stores.orm import MemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +57,9 @@ def run(coro: Any) -> Any:
     return asyncio.run_coroutine_threadsafe(coro, _loop).result()
 
 
+run(engine.resume_pending_documents())
+
+
 def body() -> dict[str, Any]:
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -64,10 +77,99 @@ def parse_scope(payload: dict[str, Any]) -> Scope:
     )
 
 
-def load_memories(tenant_id: str) -> list[dict[str, Any]]:
+def query_scope() -> Scope:
+    return parse_scope({"scope": dict(request.args)})
+
+
+def parse_document_kind(raw: Any) -> DocumentKind:
+    value = str(raw or DocumentKind.SOP.value).strip().lower()
+    try:
+        return DocumentKind(value)
+    except ValueError as exc:
+        allowed = ", ".join(kind.value for kind in DocumentKind)
+        raise ValueError(f"Unsupported document kind {value!r}; choose one of: {allowed}.") from exc
+
+
+def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, str | None]:
+    if request.is_json:
+        payload = body()
+        scope = parse_scope(payload)
+        text = str(payload.get("text") or "")
+        document_key = str(payload.get("document_key") or "").strip() or None
+        title = str(payload.get("title") or "").strip()
+        if not title and document_key:
+            title = document_key.replace("-", " ").replace("_", " ").strip()
+        if not title:
+            raise ValueError("Document title is required.")
+        if not text.strip():
+            raise ValueError("Document text is empty.")
+        source_uri = str(payload.get("source_uri") or "").strip() or None
+        kind = parse_document_kind(payload.get("kind"))
+        return scope, title, text, document_key, kind, source_uri
+
+    raw_scope = request.form.get("scope")
+    if raw_scope:
+        try:
+            scope_data = json.loads(raw_scope)
+        except json.JSONDecodeError as exc:
+            raise ValueError("scope must be valid JSON.") from exc
+        if not isinstance(scope_data, dict):
+            raise ValueError("scope must be a JSON object.")
+    else:
+        scope_data = {
+            "tenant_id": request.form.get("tenant_id"),
+            "user_id": request.form.get("user_id") or None,
+            "app_id": request.form.get("app_id") or None,
+            "namespace": request.form.get("namespace") or None,
+        }
+    scope = parse_scope({"scope": scope_data})
+
+    upload = request.files.get("file")
+    text = str(request.form.get("text") or "")
+    filename = ""
+    source_uri: str | None = None
+    if upload is not None and upload.filename:
+        filename = Path(upload.filename).name
+        suffix = Path(filename).suffix.lower()
+        if suffix not in {".md", ".txt"}:
+            raise ValueError("Only .md and .txt document uploads are supported.")
+        try:
+            text = upload.read().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Document must be valid UTF-8 text.") from exc
+        source_uri = filename
+
+    stem = Path(filename).stem if filename else ""
+    title = (
+        str(request.form.get("title") or "").strip()
+        or stem.replace("-", " ").replace("_", " ").strip()
+    )
+    document_key = str(request.form.get("document_key") or "").strip() or stem or None
+    if not title:
+        raise ValueError("Document title is required.")
+    if not text.strip():
+        raise ValueError("Choose a .md/.txt file or paste document text.")
+    kind = parse_document_kind(request.form.get("kind"))
+    return scope, title, text, document_key, kind, source_uri
+
+
+def _memory_scope_filters(scope: Scope) -> tuple[Any, ...]:
+    return (
+        MemoryRow.tenant_id == scope.tenant_id,
+        MemoryRow.namespace == scope.namespace,
+        MemoryRow.app_id.is_(None)
+        if scope.app_id is None
+        else MemoryRow.app_id == scope.app_id,
+        MemoryRow.user_id.is_(None)
+        if scope.user_id is None
+        else MemoryRow.user_id == scope.user_id,
+    )
+
+
+def load_memories(scope: Scope) -> list[dict[str, Any]]:
     statement = (
         select(MemoryRow)
-        .where(MemoryRow.tenant_id == tenant_id)
+        .where(*_memory_scope_filters(scope))
         .order_by(MemoryRow.created_at.desc())
     )
     with Session(listing_engine) as session:
@@ -182,6 +284,85 @@ def advise() -> Any:
     )
 
 
+@app.get("/api/documents")
+def documents_list() -> Any:
+    documents = run(engine.list_documents(query_scope()))
+    return jsonify([document.model_dump(mode="json") for document in documents])
+
+
+@app.post("/api/documents")
+def documents_ingest() -> Any:
+    scope, title, text, document_key, kind, source_uri = read_document_upload()
+    result = run(
+        engine.schedule_document(
+            scope,
+            title=title,
+            text=text,
+            document_key=document_key,
+            kind=kind,
+            source_uri=source_uri,
+        )
+    )
+    return jsonify(result.model_dump(mode="json"))
+
+
+@app.get("/api/documents/<document_id>")
+def documents_show(document_id: str) -> Any:
+    scope = query_scope()
+    document = run(engine.get_document(scope, document_id))
+    if document is None:
+        abort(404, description="Document not found.")
+    chunks = run(engine.list_document_chunks(scope, document_id))
+    memories = run(engine.list_document_memories(scope, document_id))
+    return jsonify(
+        {
+            "document": document.model_dump(mode="json"),
+            "chunks": [chunk.model_dump(mode="json") for chunk in chunks],
+            "memories": [memory.model_dump(mode="json") for memory in memories],
+        }
+    )
+
+
+@app.post("/api/documents/delete")
+def documents_delete() -> Any:
+    payload = body()
+    scope = parse_scope(payload)
+    document_id = str(payload.get("document_id") or "").strip()
+    if not document_id:
+        raise ValueError("document_id is required.")
+    result = run(engine.forget_document(scope, document_id))
+    return jsonify(result.model_dump(mode="json"))
+
+
+@app.post("/api/documents/ask")
+def documents_ask() -> Any:
+    payload = body()
+    scope = parse_scope(payload)
+    question = str(payload.get("question") or payload.get("situation") or "").strip()
+    if not question:
+        raise ValueError("A question is required.")
+    try:
+        requested_limit = int(payload.get("limit") or 5)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("limit must be an integer.") from exc
+    limit = max(1, min(requested_limit, 25))
+    candidates = run(engine.recall(scope, question, limit=max(limit * 4, 10)))
+    document_hits = [
+        hit
+        for hit in candidates
+        if any(item.origin_kind == "document" and item.active for item in hit.evidence)
+    ][:limit]
+    recommendation = run(engine.advise(scope, question, limit=limit, hits=document_hits))
+    return jsonify(
+        {
+            "question": question,
+            "recommendation": recommendation.model_dump() if recommendation else None,
+            "sources": [hit.model_dump(mode="json") for hit in document_hits],
+            "block": format_recall(document_hits),
+        }
+    )
+
+
 @app.post("/api/consolidate")
 def consolidate() -> Any:
     report = run(engine.consolidate(parse_scope(body())))
@@ -196,8 +377,7 @@ def prune() -> Any:
 
 @app.get("/api/memories")
 def memories() -> Any:
-    tenant_id = request.args.get("tenant_id") or "demo"
-    return jsonify(load_memories(tenant_id))
+    return jsonify(load_memories(query_scope()))
 
 
 @app.post("/api/memories/delete")
@@ -210,20 +390,14 @@ def delete_memories() -> Any:
         raise ValueError("expected a non-empty list of memory ids")
     ids = [str(record_id) for record_id in ids if record_id]
 
-    tenant_id = str((payload.get("scope") or {}).get("tenant_id") or "demo")
-    scopes: dict[tuple[str, str | None, str | None, str], list[str]] = {}
+    scope = parse_scope(payload)
     with Session(listing_engine) as session:
-        statement = select(MemoryRow).where(
-            MemoryRow.id.in_(ids), MemoryRow.tenant_id == tenant_id
+        statement = select(MemoryRow.id).where(
+            MemoryRow.id.in_(ids), *_memory_scope_filters(scope)
         )
-        for row in session.scalars(statement):
-            key = (row.tenant_id, row.user_id, row.app_id, row.namespace)
-            scopes.setdefault(key, []).append(row.id)
+        record_ids = list(session.scalars(statement))
 
-    deleted = 0
-    for (tenant, user, app, namespace), record_ids in scopes.items():
-        scope = Scope(tenant_id=tenant, user_id=user, app_id=app, namespace=namespace)
-        deleted += run(engine.forget(scope, record_ids))
+    deleted = run(engine.forget(scope, record_ids)) if record_ids else 0
     return jsonify({"deleted": deleted})
 
 
@@ -243,4 +417,8 @@ def server_error(error: Exception) -> Any:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     app.run(host="127.0.0.1", port=5001, debug=False)

@@ -7,10 +7,15 @@ from marma.protocols import LLMProvider
 
 SYNTHESIS_SYSTEM_PROMPT = """You advise on a situation using only the stored lessons provided.
 Each lesson has an id, a trigger (the kind of situation it applies to), and a lesson (what to do).
-Use only the lessons that actually apply to the situation and ignore the rest.
+The user's situation may be broad or high-level, while a lesson's trigger may describe a
+specific event, decision, or risk that can arise within it. Treat a lesson as applicable when
+its trigger is plausibly part of the user's situation or will come up as they act on it; do not
+require the trigger wording to match the situation word-for-word. Ignore only
+lessons that are genuinely unrelated to the situation.
 Write a short recommendation for the situation, then list concrete steps in order.
 Put the ids of the lessons you relied on in memory_ids.
-If no lesson applies, say so in recommendation and return empty steps and memory_ids."""
+Only say that no lesson applies when none of the provided lessons are relevant; in that case
+return empty steps and memory_ids."""
 
 
 class Recommendation(BaseModel):

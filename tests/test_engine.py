@@ -548,6 +548,7 @@ class BrokenLLM:
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T:
         raise RuntimeError("LLM unavailable")
 

@@ -1,9 +1,18 @@
 from collections.abc import Collection, Mapping, Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from marma.models import MemoryStatus, Scope, WisdomRecord
+from marma.models import (
+    DocumentChunk,
+    DocumentProcessingStats,
+    DocumentSource,
+    DocumentStatus,
+    MemoryEvidence,
+    MemoryStatus,
+    Scope,
+    WisdomRecord,
+)
 
 
 class MemoryStore(Protocol):
@@ -44,12 +53,51 @@ class MemoryStore(Protocol):
     ) -> list[tuple[WisdomRecord, float]]: ...
 
 
+@runtime_checkable
+class DocumentStore(Protocol):
+    async def add_document(
+        self, document: DocumentSource, chunks: Sequence[DocumentChunk]
+    ) -> None: ...
+
+    async def get_document(self, document_id: str) -> DocumentSource | None: ...
+
+    async def list_documents(self, scope: Scope) -> list[DocumentSource]: ...
+
+    async def update_document_status(
+        self,
+        document_id: str,
+        status: DocumentStatus,
+        *,
+        error: str | None = None,
+        stats: DocumentProcessingStats | None = None,
+    ) -> None: ...
+
+    async def unfinished_documents(self) -> list[DocumentSource]: ...
+
+    async def list_chunks(self, document_id: str) -> list[DocumentChunk]: ...
+
+    async def get_chunk(self, chunk_id: str) -> DocumentChunk | None: ...
+
+    async def memories_from_document(self, document_id: str) -> list[WisdomRecord]: ...
+
+    async def attach_evidence(self, evidence: MemoryEvidence) -> None: ...
+
+    async def list_evidence(
+        self, memory_ids: Sequence[str], *, active_only: bool = True
+    ) -> list[MemoryEvidence]: ...
+
+    async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]: ...
+
+    async def delete_document(self, document_id: str) -> None: ...
+
+
 class LLMProvider(Protocol):
     async def extract[T: BaseModel](
         self,
         *,
         messages: Sequence[Mapping[str, str]],
         response_model: type[T],
+        max_completion_tokens: int | None = None,
     ) -> T: ...
 
 

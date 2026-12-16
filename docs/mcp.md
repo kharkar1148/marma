@@ -48,6 +48,7 @@ working directory.
 | `remember` | Distill a lesson from text describing something that happened. Salience filtering may skip routine text. |
 | `store_memory` | Save something the user explicitly asked to keep. Never dropped. |
 | `ingest_event` | Send a structured app event through the same pipeline. |
+| `ingest_document` | Schedule an independent document source; poll `list_documents` for status and processing stats. Repeated content is processed again and reconciled with existing memories. |
 | `forget` | Delete memories by id. Destructive. |
 | `consolidate` | Expire, merge near-duplicates, and decay stale memories. |
 | `prune` | Remove old expired and superseded memories. Destructive. |

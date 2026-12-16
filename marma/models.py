@@ -17,6 +17,34 @@ class MemoryStatus(StrEnum):
     ACTIVE = "active"
     SUPERSEDED = "superseded"
     EXPIRED = "expired"
+    RETIRED = "retired"
+
+
+class DocumentKind(StrEnum):
+    SOP = "sop"
+    POLICY = "policy"
+    CONTRACT = "contract"
+    EMAIL = "email"
+    NOTE = "note"
+    OTHER = "other"
+
+
+DocumentStatus = Literal["pending", "processing", "ready", "failed"]
+
+
+class DocumentProcessingStats(BaseModel):
+    chunks_total: int = 0
+    chunks_processed: int = 0
+    procedures_extracted: int = 0
+    llm_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    embedding_tokens: int = 0
+    total_tokens: int = 0
+    token_usage_estimated: bool = False
+    embedding_calls: int = 0
+    embedded_texts: int = 0
+    duration_seconds: float = 0.0
 
 
 class Scope(BaseModel):
@@ -82,9 +110,51 @@ class WisdomRecord(BaseModel):
     expires_at: datetime | None = None
     abstraction_level: Literal[0, 1] = 0
     links: list[MemoryLink] = Field(default_factory=list)
+    rule_key: str | None = None
+    retirement_reason: str | None = None
+
+
+class DocumentSource(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    scope: Scope
+    document_key: str
+    title: str
+    kind: DocumentKind
+    source_uri: str | None = None
+    effective_at: datetime | None = None
+    ingested_at: datetime
+    status: DocumentStatus = "ready"
+    error: str | None = None
+    stats: DocumentProcessingStats | None = None
+
+
+class DocumentChunk(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    document_id: str
+    ordinal: int
+    text: str
+    section: str | None = None
+    page: int | None = None
+
+
+class MemoryEvidence(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    memory_id: str
+    origin_kind: Literal["manual", "event", "experience", "document", "legacy"]
+    source_id: str
+    document_id: str | None = None
+    chunk_id: str | None = None
+    quote: str | None = None
+    section: str | None = None
+    page: int | None = None
+    document_title: str | None = None
+    active: bool = True
+    created_at: datetime
+    withdrawn_at: datetime | None = None
 
 
 class RecallHit(BaseModel):
     record: WisdomRecord
     score: float
     source: Literal["vector", "lexical", "hybrid"] = "hybrid"
+    evidence: list[MemoryEvidence] = Field(default_factory=list)

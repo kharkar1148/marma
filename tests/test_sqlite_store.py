@@ -151,8 +151,17 @@ async def test_database_migrations_run_on_open(tmp_path: Path) -> None:
     try:
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
         columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
-        assert revision == ("0002_generalized_memories",)
-        assert {"tags", "abstraction_level", "links"} <= columns
+        assert revision == ("0007_remove_document_version_metadata",)
+        document_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(documents)")
+        }
+        assert {"status", "error", "processing_stats"} <= document_columns
+        assert not {"version", "content_hash"} & document_columns
+        evidence_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(memory_evidence)")
+        }
+        assert "document_version" not in evidence_columns
+        assert {"tags", "abstraction_level", "links", "rule_key", "retirement_reason"} <= columns
         assert "superseded_by" not in columns
         assert (
             connection.execute(
@@ -197,6 +206,56 @@ async def test_migration_moves_superseded_by_into_links(tmp_path: Path) -> None:
     assert old.abstraction_level == 0
     assert old.links == [MemoryLink(type=MemoryLinkType.SUPERSEDED_BY, memory_id="new-id")]
     await store.close()
+
+
+async def test_migration_from_0002_adds_document_tables(tmp_path: Path) -> None:
+    path = tmp_path / "v2.db"
+    legacy_engine = create_engine(f"sqlite:///{path}")
+    with legacy_engine.connect() as legacy_connection:
+        config = Config()
+        config.set_main_option("script_location", str(MIGRATIONS_DIR))
+        config.attributes["connection"] = legacy_connection
+        command.upgrade(config, "0002_generalized_memories")
+        legacy_connection.execute(
+            text(
+                "INSERT INTO memories (id, tenant_id, user_id, app_id, namespace, "
+                "trigger_condition, lesson, tags, salience, horizon, status, "
+                "reinforcement_count, created_at, updated_at, last_reinforced_at, "
+                "expires_at, embedding) VALUES "
+                "('legacy-id', 't1', 'u1', NULL, 'default', 'trigger', 'lesson', '[]', "
+                "0.7, 'long_term', 'active', 0, '2026-01-01T00:00:00+00:00', "
+                "'2026-01-01T00:00:00+00:00', NULL, NULL, :embedding)"
+            ),
+            {"embedding": bytes(8)},
+        )
+        legacy_connection.commit()
+    legacy_engine.dispose()
+
+    store = open_store(path)
+    try:
+        legacy = await store.get("legacy-id")
+        assert legacy is not None
+        assert legacy.rule_key is None
+        assert legacy.retirement_reason is None
+        assert legacy.status.value == "active"
+    finally:
+        await store.close()
+
+    connection = sqlite3.connect(path)
+    try:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"documents", "document_chunks", "memory_evidence"} <= tables
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(memories)")}
+        assert {"rule_key", "retirement_reason"} <= columns
+        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        assert revision == ("0007_remove_document_version_metadata",)
+    finally:
+        connection.close()
 
 
 async def test_text_search_treats_input_as_data(tmp_path: Path) -> None:

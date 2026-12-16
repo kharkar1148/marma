@@ -53,13 +53,20 @@ async def prune(
     scope: Scope | None = None,
 ) -> int:
     cutoff = now - timedelta(days=config.retention_days)
-    rows = await store.scan(scope, [MemoryStatus.EXPIRED, MemoryStatus.SUPERSEDED])
+    rows = await store.scan(
+        scope, [MemoryStatus.EXPIRED, MemoryStatus.SUPERSEDED, MemoryStatus.RETIRED]
+    )
     doomed = [record.id for record, _ in rows if record.updated_at <= cutoff]
     doomed_set = set(doomed)
     if doomed_set:
         survivors = await store.scan(
             scope,
-            [MemoryStatus.ACTIVE, MemoryStatus.EXPIRED, MemoryStatus.SUPERSEDED],
+            [
+                MemoryStatus.ACTIVE,
+                MemoryStatus.EXPIRED,
+                MemoryStatus.SUPERSEDED,
+                MemoryStatus.RETIRED,
+            ],
         )
         for record, _ in survivors:
             if record.id in doomed_set:

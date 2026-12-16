@@ -1,11 +1,12 @@
 # marma evals
 
-The eval harness measures four behavior layers of `marma`:
+The eval harness measures five behavior layers of `marma`:
 
 | Suite | What it checks |
 | --- | --- |
 | `extraction` | `remember()` turns text into the expected specific and generic lessons |
 | `reconciliation` | repeated or corrected memories produce the right `ADD` / `UPDATE` / `SUPERSEDE` / `NOOP` state |
+| `documents` | independent document sources compile cited procedures without version tracking |
 | `recall` | the right memories are retrieved, ranked, scoped, and never expired or superseded |
 | `advice` | `advise()` cites the right memories and recommends the right action |
 
@@ -155,7 +156,7 @@ python -m evals compare evals/results/<first> evals/results/<second>
 
 Useful flags:
 
-- `--suite all|extraction|reconciliation|recall|advice`
+- `--suite all|extraction|reconciliation|documents|recall|advice`
 - `--case <id>` (repeatable)
 - `--mode replay|live|record`
 - `--model`, `--models`, `--embedding-model`, `--embedder hash|openai`

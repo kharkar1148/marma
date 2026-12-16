@@ -18,7 +18,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/static/styles.css?v=3" />
+    <link rel="stylesheet" href="/static/styles.css?v=6" />
   </head>
   <body>
     <header class="topbar">
@@ -76,8 +76,9 @@
         <section class="card tip-card">
           <h2>Try this</h2>
           <ol class="tips">
+            <li>Upload a policy in <strong>Documents</strong> and ask it a question.</li>
             <li>Remember a few sample memories.</li>
-            <li>Ask for advice on the Lisbon trip.</li>
+            <li>Ask for advice on a situation you describe.</li>
             <li>Open <strong>Memories</strong> to inspect what was stored.</li>
           </ol>
         </section>
@@ -95,6 +96,17 @@
             tabindex="0"
           >
             Remember
+          </button>
+          <button
+            class="tab"
+            id="tab-button-documents"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tab-documents"
+            data-tab="documents"
+            tabindex="-1"
+          >
+            Documents
           </button>
           <button
             class="tab"
@@ -187,6 +199,120 @@
               </div>
             </div>
             <div id="samples" class="chips"></div>
+          </div>
+        </div>
+        <div
+          class="panel"
+          id="tab-documents"
+          role="tabpanel"
+          aria-labelledby="tab-button-documents"
+          tabindex="0"
+        >
+          <form id="document-form" class="card">
+            <div class="card-head">
+              <div>
+                <h2>Upload a document</h2>
+                <p class="muted small">
+                  marma versions the source and compiles it into cited procedures. Uploading
+                  changed content with the same key supersedes or retires outdated rules.
+                </p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                File (.md or .txt)
+                <input
+                  type="file"
+                  name="file"
+                  id="document-file"
+                  accept=".md,.txt,text/markdown,text/plain"
+                />
+                <span class="hint">Markdown or plain text, up to 2,000,000 characters.</span>
+              </label>
+              <label class="field">
+                Kind
+                <select name="kind">
+                  <option value="policy">Policy</option>
+                  <option value="sop">SOP</option>
+                  <option value="contract">Contract</option>
+                  <option value="email">Email</option>
+                  <option value="note">Note</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                Title
+                <input
+                  name="title"
+                  id="document-title"
+                  placeholder="Defaults to filename"
+                  autocomplete="off"
+                />
+              </label>
+              <label class="field">
+                Document key
+                <input
+                  name="document_key"
+                  id="document-key"
+                  placeholder="Defaults to filename; reuse to update"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+            </div>
+            <label class="field block">
+              Or paste document text
+              <textarea
+                name="text"
+                id="document-text"
+                rows="7"
+                placeholder="# Refund Policy&#10;## Approval&#10;Refunds over $500 require manager approval."
+              ></textarea>
+            </label>
+            <div class="form-footer">
+              <div class="button-group">
+                <button type="button" id="load-document-sample" class="ghost small-button">
+                  Load sample policy
+                </button>
+                <span class="muted small">Reuse the same key to upload a new version.</span>
+              </div>
+              <button type="submit" class="primary">Ingest document</button>
+            </div>
+          </form>
+          <div id="document-result" class="results" aria-live="polite"></div>
+
+          <form id="document-qa-form" class="card">
+            <div class="card-head">
+              <div>
+                <h2>Ask the documents</h2>
+                <p class="muted small">
+                  Answers use active procedures extracted from uploaded documents and cite the
+                  supporting passages.
+                </p>
+              </div>
+            </div>
+            <label class="field block">
+              Question
+              <textarea name="question" rows="2">What approvals are needed for a refund over $500?</textarea>
+            </label>
+            <div class="form-footer">
+              <span class="muted small">Answers come only from document-backed rules.</span>
+              <button type="submit" class="primary">Ask documents</button>
+            </div>
+          </form>
+          <div id="document-qa-result" class="results" aria-live="polite"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Uploaded documents</h2>
+                <p id="documents-count" class="muted small">Loading documents…</p>
+              </div>
+              <button id="refresh-documents" type="button">Refresh</button>
+            </div>
+            <div id="documents-list"></div>
           </div>
         </div>
         <div
@@ -378,6 +504,7 @@
                   <option value="active">Active</option>
                   <option value="superseded">Superseded</option>
                   <option value="expired">Expired</option>
+                  <option value="retired">Retired</option>
                 </select>
               </label>
               <label class="field">
@@ -395,6 +522,6 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <script src="/static/app.js?v=6"></script>
+    <script src="/static/app.js?v=9"></script>
   </body>
 </html>

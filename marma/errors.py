@@ -4,3 +4,7 @@ class MarmaError(Exception):
 
 class ConfigurationError(MarmaError):
     """Raised when required configuration is missing or invalid."""
+
+
+class DocumentTokenLimitExceeded(MarmaError):
+    """Raised when document processing reaches its configured token budget."""

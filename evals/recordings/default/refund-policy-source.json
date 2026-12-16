@@ -1,0 +1,21 @@
+{
+  "case_id": "refund-policy-source",
+  "calls": [
+    {
+      "response_model": "CompiledProcedures",
+      "response": {
+        "procedures": [
+          {
+            "trigger_condition": "customer requests a refund over $500",
+            "lesson": "require manager approval before approving refunds over $500",
+            "tags": [],
+            "salience": 0.8,
+            "rule_key": "refund-approval",
+            "quote": "Refunds over $500 require manager approval.",
+            "section": "Refunds"
+          }
+        ]
+      }
+    }
+  ]
+}
