@@ -6,6 +6,8 @@ import numpy as np
 
 from marma.models import (
     DocumentChunk,
+    DocumentProcessingStats,
+    DocumentStatus,
     DocumentVersion,
     MemoryEvidence,
     MemoryStatus,
@@ -151,6 +153,24 @@ class InMemoryStore:
             (doc for doc in self._documents.values() if doc.scope == scope),
             key=lambda doc: (doc.document_key, doc.version),
         )
+
+    async def update_document_status(
+        self,
+        document_id: str,
+        status: DocumentStatus,
+        *,
+        error: str | None = None,
+        stats: DocumentProcessingStats | None = None,
+    ) -> None:
+        document = self._documents.get(document_id)
+        if document is None:
+            return
+        self._documents[document_id] = document.model_copy(
+            update={"status": status, "error": error, "stats": stats}
+        )
+
+    async def unfinished_documents(self) -> list[DocumentVersion]:
+        return [doc for doc in self._documents.values() if doc.status in ("pending", "processing")]
 
     async def list_chunks(self, document_id: str) -> list[DocumentChunk]:
         return sorted(

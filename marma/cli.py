@@ -24,7 +24,7 @@ from marma.engine import MarmaEngine
 from marma.errors import ConfigurationError, MarmaError
 from marma.factory import create_engine
 from marma.formatting import format_recall
-from marma.models import DocumentKind, Scope
+from marma.models import DocumentKind, DocumentProcessingStats, Scope
 from marma.protocols import EmbeddingProvider
 from marma.providers import build_embedding_provider
 from marma.providers.openai import DEFAULT_EMBEDDING_DIMENSIONS
@@ -313,6 +313,8 @@ async def cmd_docs_add(args: argparse.Namespace) -> int:
                 f"superseded={len(result.superseded)} retired={len(result.retired)} "
                 f"unchanged={len(result.unchanged)}"
             )
+            if result.stats is not None:
+                print(f"  processed: {format_document_stats(result.stats)}")
     finally:
         await engine.close()
     return 0
@@ -340,6 +342,18 @@ def rules_label(count: int) -> str:
     return f"{count} rule" if count == 1 else f"{count} rules"
 
 
+def format_document_stats(stats: DocumentProcessingStats) -> str:
+    return (
+        f"{stats.chunks_processed}/{stats.chunks_total} chunks, "
+        f"{stats.procedures_extracted} procedures, "
+        f"{stats.llm_calls} LLM calls, "
+        f"{stats.total_tokens} tokens "
+        f"({stats.prompt_tokens} prompt, {stats.completion_tokens} completion), "
+        f"{stats.embedding_calls} embedding calls ({stats.embedded_texts} texts), "
+        f"{stats.duration_seconds:.2f}s"
+    )
+
+
 async def cmd_docs_show(args: argparse.Namespace) -> int:
     db = _resolve_db(args.db)
     engine = _admin_engine(db)
@@ -355,6 +369,9 @@ async def cmd_docs_show(args: argparse.Namespace) -> int:
             f"{document.title} [{document.kind.value}] "
             f"{document.document_key} v{document.version} ({document.id})"
         )
+        print(f"  status: {document.status}")
+        if document.error:
+            print(f"  error: {document.error}")
         print(f"  ingested_at: {document.ingested_at.isoformat()}")
         if document.effective_at is not None:
             print(f"  effective_at: {document.effective_at.isoformat()}")
@@ -362,6 +379,8 @@ async def cmd_docs_show(args: argparse.Namespace) -> int:
             print(f"  source_uri: {document.source_uri}")
         print(f"  chunks: {len(chunks)}")
         print(f"  rules: {len(memories)}")
+        if document.stats is not None:
+            print(f"  processed: {format_document_stats(document.stats)}")
         for record in memories:
             print(
                 f"  - [{record.status.value}] {record.id} "

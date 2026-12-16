@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from marma.models import DocumentKind, WisdomRecord
+from marma.models import DocumentKind, DocumentProcessingStats, DocumentStatus, WisdomRecord
 from marma.protocols import LLMProvider
 
 MAX_DOCUMENT_CHARS = 2_000_000
@@ -55,12 +55,13 @@ class DocumentIngestResult(BaseModel):
     document_id: str
     document_key: str
     version: int
-    status: Literal["ingested", "unchanged", "empty"]
+    status: Literal["ingested", "unchanged", "empty", "scheduled"]
     created: list[str] = Field(default_factory=list)
     updated: list[str] = Field(default_factory=list)
     superseded: list[str] = Field(default_factory=list)
     retired: list[str] = Field(default_factory=list)
     unchanged: list[str] = Field(default_factory=list)
+    stats: DocumentProcessingStats | None = None
 
 
 class DocumentSummary(BaseModel):
@@ -71,7 +72,10 @@ class DocumentSummary(BaseModel):
     version: int
     effective_at: datetime | None = None
     ingested_at: datetime
+    status: DocumentStatus = "ready"
+    error: str | None = None
     rule_count: int = 0
+    stats: DocumentProcessingStats | None = None
 
 
 class DocumentForgetResult(BaseModel):

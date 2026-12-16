@@ -99,6 +99,7 @@ def build_server(
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer[None]) -> AsyncIterator[None]:
+        await active_engine.resume_pending_documents()
         try:
             yield
         finally:
@@ -243,12 +244,14 @@ def build_server(
         document_key: str | None = None,
         kind: str = DocumentKind.SOP.value,
     ) -> dict[str, Any]:
-        """Ingest a text document as a versioned source and extract procedures.
+        """Schedule a document version for background procedure extraction.
 
-        Re-ingesting a changed document under the same `document_key` creates a new
-        version and updates or supersedes earlier rules. Prefer the CLI for files.
+        Returns immediately with status `scheduled`; poll `list_documents` for the
+        document's processing status (`pending`, `processing`, `ready`, or `failed`).
+        Re-ingesting changed text under the same `document_key` creates a new version.
+        Prefer the CLI for files.
         """
-        result = await active_engine.ingest_document(
+        result = await active_engine.schedule_document(
             _scope(active_settings),
             title=title,
             text=text,

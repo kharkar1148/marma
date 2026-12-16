@@ -15,6 +15,8 @@ from marma.errors import ConfigurationError, MarmaError
 from marma.models import (
     DocumentChunk,
     DocumentKind,
+    DocumentProcessingStats,
+    DocumentStatus,
     DocumentVersion,
     Horizon,
     MemoryEvidence,
@@ -109,6 +111,13 @@ def _row_to_document(row: DocumentRow) -> DocumentVersion:
         source_uri=row.source_uri,
         effective_at=_parse(row.effective_at),
         ingested_at=datetime.fromisoformat(row.ingested_at),
+        status=cast(DocumentStatus, row.status),
+        error=row.error,
+        stats=(
+            DocumentProcessingStats.model_validate_json(row.processing_stats)
+            if row.processing_stats
+            else None
+        ),
     )
 
 
@@ -393,6 +402,11 @@ class SQLiteStore:
                     source_uri=document.source_uri,
                     effective_at=_fmt(document.effective_at),
                     ingested_at=_fmt(document.ingested_at) or "",
+                    status=document.status,
+                    error=document.error,
+                    processing_stats=(
+                        document.stats.model_dump_json() if document.stats is not None else None
+                    ),
                 )
             )
             await session.flush()
@@ -446,6 +460,32 @@ class SQLiteStore:
             select(DocumentRow)
             .where(*_document_scope_filters(scope))
             .order_by(DocumentRow.document_key, DocumentRow.version)
+        )
+        async with self._sessions() as session:
+            rows = (await session.scalars(statement)).all()
+            return [_row_to_document(row) for row in rows]
+
+    async def update_document_status(
+        self,
+        document_id: str,
+        status: DocumentStatus,
+        *,
+        error: str | None = None,
+        stats: DocumentProcessingStats | None = None,
+    ) -> None:
+        async with self._sessions.begin() as session:
+            row = await session.get(DocumentRow, document_id)
+            if row is None:
+                return
+            row.status = status
+            row.error = error
+            row.processing_stats = stats.model_dump_json() if stats is not None else None
+
+    async def unfinished_documents(self) -> list[DocumentVersion]:
+        statement = (
+            select(DocumentRow)
+            .where(DocumentRow.status.in_(("pending", "processing")))
+            .order_by(DocumentRow.ingested_at, DocumentRow.id)
         )
         async with self._sessions() as session:
             rows = (await session.scalars(statement)).all()

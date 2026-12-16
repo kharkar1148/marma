@@ -98,6 +98,11 @@ class DocumentRow(Base):
     source_uri: Mapped[str | None] = mapped_column(String)
     effective_at: Mapped[str | None] = mapped_column(String)
     ingested_at: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, default="ready", server_default="ready"
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    processing_stats: Mapped[str | None] = mapped_column(Text)
 
 
 class DocumentChunkRow(Base):

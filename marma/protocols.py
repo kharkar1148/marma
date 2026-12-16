@@ -5,6 +5,8 @@ from pydantic import BaseModel
 
 from marma.models import (
     DocumentChunk,
+    DocumentProcessingStats,
+    DocumentStatus,
     DocumentVersion,
     MemoryEvidence,
     MemoryStatus,
@@ -66,6 +68,17 @@ class DocumentStore(Protocol):
     ) -> DocumentVersion | None: ...
 
     async def list_documents(self, scope: Scope) -> list[DocumentVersion]: ...
+
+    async def update_document_status(
+        self,
+        document_id: str,
+        status: DocumentStatus,
+        *,
+        error: str | None = None,
+        stats: DocumentProcessingStats | None = None,
+    ) -> None: ...
+
+    async def unfinished_documents(self) -> list[DocumentVersion]: ...
 
     async def list_chunks(self, document_id: str) -> list[DocumentChunk]: ...
 

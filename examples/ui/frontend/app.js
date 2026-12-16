@@ -582,6 +582,9 @@ function renderDocumentIngestResult(data) {
   } else if (data.status === "empty") {
     heading = "Document stored";
     note = "No actionable procedures were extracted from this version.";
+  } else if (data.status === "scheduled") {
+    heading = "Document scheduled";
+    note = "Processing runs in the background. The document list updates as it progresses.";
   }
 
   container.append(
@@ -665,6 +668,17 @@ function renderMaintenanceResult(kind, data) {
 
 /* ------------------------------------------------------------- documents */
 
+function formatDocumentStats(stats) {
+  const tokens = Number(stats.total_tokens) || 0;
+  return (
+    `${stats.chunks_processed}/${stats.chunks_total} chunks · ` +
+    `${stats.procedures_extracted} procedures · ` +
+    `${stats.llm_calls} LLM calls · ` +
+    `${tokens.toLocaleString()} tokens · ` +
+    `${Number(stats.duration_seconds).toFixed(2)}s`
+  );
+}
+
 function renderDocumentDetail(payload) {
   const { document, chunks = [], memories = [] } = payload;
   const wrap = el("div", { class: "doc-detail-body" });
@@ -681,6 +695,26 @@ function renderDocumentDetail(payload) {
       document.source_uri ? el("span", { class: "badge source", text: document.source_uri }) : null,
     ),
   );
+
+  if (document.status && document.status !== "ready") {
+    wrap.append(
+      el("p", {
+        class: "muted small",
+        text:
+          document.status === "failed"
+            ? `Processing failed${document.error ? `: ${document.error}` : "."}`
+            : `Processing status: ${document.status === "pending" ? "queued" : document.status}.`,
+      }),
+    );
+  }
+  if (document.stats) {
+    wrap.append(
+      el("p", {
+        class: "muted small",
+        text: `Processing summary: ${formatDocumentStats(document.stats)}.`,
+      }),
+    );
+  }
 
   if (!memories.length) {
     wrap.append(el("p", { class: "muted small", text: "No procedures extracted from this document." }));
@@ -720,6 +754,12 @@ function documentItem(doc) {
         { class: "doc-title" },
         el("strong", { text: doc.title }),
         el("span", { class: "badge", text: `v${doc.version}` }),
+        doc.status && doc.status !== "ready"
+          ? el("span", {
+              class: "badge",
+              text: doc.status === "pending" ? "queued" : doc.status,
+            })
+          : null,
         el("span", {
           class: "badge",
           text: `${doc.rule_count} active ${doc.rule_count === 1 ? "rule" : "rules"}`,
@@ -729,6 +769,12 @@ function documentItem(doc) {
         class: "muted small",
         text: `${doc.document_key} · ${humanize(doc.kind)} · ingested ${formatDate(doc.ingested_at)}`,
       }),
+      doc.stats
+        ? el("p", { class: "muted small", text: formatDocumentStats(doc.stats) })
+        : null,
+      doc.status === "failed" && doc.error
+        ? el("p", { class: "muted small", text: `Processing failed: ${doc.error}` })
+        : null,
     ),
     el("div", { class: "button-group" }),
   );
@@ -795,6 +841,8 @@ function documentItem(doc) {
   return el("article", { class: "doc-item" }, head, detail);
 }
 
+let unfinishedDocumentIds = new Set();
+
 function renderDocuments(documents) {
   const container = $("#documents-list");
   const count = $("#documents-count");
@@ -807,6 +855,28 @@ function renderDocuments(documents) {
     count.textContent = `${documents.length} ${noun} for “${scopeLabel}”.`;
   }
   container.replaceChildren();
+  const nowUnfinished = new Set(
+    documents
+      .filter((doc) => doc.status === "pending" || doc.status === "processing")
+      .map((doc) => doc.document_id),
+  );
+  for (const id of unfinishedDocumentIds) {
+    if (nowUnfinished.has(id)) continue;
+    const doc = documents.find((item) => item.document_id === id);
+    if (!doc) continue;
+    if (doc.status === "ready") {
+      const summary = doc.stats
+        ? formatDocumentStats(doc.stats)
+        : "processed and ready";
+      showToast(`“${doc.title}” ${summary}.`, "success");
+    } else if (doc.status === "failed") {
+      showToast(
+        `“${doc.title}” processing failed${doc.error ? `: ${doc.error}` : "."}`,
+        "error",
+      );
+    }
+  }
+  unfinishedDocumentIds = nowUnfinished;
   if (!documents.length) {
     container.append(
       el(
@@ -825,13 +895,32 @@ function renderDocuments(documents) {
   for (const doc of documents) container.append(documentItem(doc));
 }
 
-async function refreshDocuments() {
+let documentsPollTimer = null;
+
+function scheduleDocumentsPoll(documents) {
+  if (documentsPollTimer) {
+    window.clearTimeout(documentsPollTimer);
+    documentsPollTimer = null;
+  }
+  const unfinished = documents.some(
+    (doc) => doc.status === "pending" || doc.status === "processing",
+  );
+  if (!unfinished) return;
+  documentsPollTimer = window.setTimeout(() => {
+    documentsPollTimer = null;
+    refreshDocuments({ silent: true }).catch(() => {});
+  }, 1500);
+}
+
+async function refreshDocuments({ silent = false } = {}) {
   const container = $("#documents-list");
-  container.replaceChildren(loadingCard("Loading documents…"));
+  if (!silent) container.replaceChildren(loadingCard("Loading documents…"));
   try {
     const documents = await api(`/api/documents?${scopeQuery()}`);
     renderDocuments(documents);
+    scheduleDocumentsPoll(documents);
   } catch (error) {
+    if (silent) return;
     container.replaceChildren(
       el(
         "div",
@@ -1163,13 +1252,16 @@ function setupForms() {
     withBusy(form, async () => {
       const data = new FormData(form);
       data.set("scope", JSON.stringify(getScope()));
-      showLoading($("#document-result"), "Chunking and compiling document procedures…");
+      showLoading($("#document-result"), "Queueing document for background processing…");
       const result = await apiForm("/api/documents", data);
       renderDocumentIngestResult(result);
-      showToast(
-        result.status === "unchanged" ? "Document unchanged." : "Document ingested.",
-        "success",
-      );
+      const message =
+        result.status === "unchanged"
+          ? "Document unchanged."
+          : result.status === "scheduled"
+            ? "Document scheduled for background processing."
+            : "Document ingested.";
+      showToast(message, "success");
       await refreshDocuments();
     });
   });

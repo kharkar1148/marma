@@ -120,6 +120,7 @@ def test_docs_add_list_show_remove(
     assert code == 0
     assert "ingested refund-policy v1" in add_out
     assert "created=1" in add_out
+    assert "processed: 1/1 chunks, 1 procedures, 1 LLM calls" in add_out
     match = re.search(r"\(([0-9a-f]{32})\)", add_out)
     assert match is not None
     document_id = match.group(1)

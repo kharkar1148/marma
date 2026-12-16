@@ -13,6 +13,7 @@ use a different file (for example, a temporary one for smoke tests).
 
 import asyncio
 import json
+import logging
 import os
 import threading
 from pathlib import Path
@@ -54,6 +55,9 @@ app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="/static"
 
 def run(coro: Any) -> Any:
     return asyncio.run_coroutine_threadsafe(coro, _loop).result()
+
+
+run(engine.resume_pending_documents())
 
 
 def body() -> dict[str, Any]:
@@ -277,7 +281,7 @@ def documents_list() -> Any:
 def documents_ingest() -> Any:
     scope, title, text, document_key, kind, source_uri = read_document_upload()
     result = run(
-        engine.ingest_document(
+        engine.schedule_document(
             scope,
             title=title,
             text=text,
@@ -403,4 +407,8 @@ def server_error(error: Exception) -> Any:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     app.run(host="127.0.0.1", port=5001, debug=False)

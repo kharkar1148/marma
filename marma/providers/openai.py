@@ -5,6 +5,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from marma.errors import MarmaError
+from marma.usage import record_llm_usage
 
 DEFAULT_EMBEDDING_DIMENSIONS = 1536
 
@@ -31,6 +32,13 @@ class OpenAILLMProvider:
             messages=cast(Any, list(messages)),
             response_format=response_model,
         )
+        usage = getattr(completion, "usage", None)
+        if usage is not None:
+            record_llm_usage(
+                prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+                completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
+                total_tokens=getattr(usage, "total_tokens", 0) or 0,
+            )
         parsed = completion.choices[0].message.parsed
         if parsed is None:
             raise MarmaError("LLM response did not match the requested schema")

@@ -38,6 +38,7 @@ from marma.reconciliation import (
 )
 from marma.stores.memory import InMemoryStore
 from marma.stores.sqlite import SQLiteStore
+from marma.usage import record_llm_usage
 from tests.fakes import FakeEmbedder, FakeLLM
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -67,6 +68,20 @@ class SequenceLLM:
             raise AssertionError(
                 f"expected {response_model.__name__}, got {type(response).__name__}"
             )
+        return response
+
+
+class TokenReportingLLM(SequenceLLM):
+    async def extract[T: BaseModel](
+        self,
+        *,
+        messages: Sequence[Mapping[str, str]],
+        response_model: type[T],
+    ) -> T:
+        response = await super().extract(
+            messages=messages, response_model=response_model
+        )
+        record_llm_usage(prompt_tokens=10, completion_tokens=5)
         return response
 
 
@@ -272,6 +287,174 @@ async def test_ingest_document_creates_cited_procedures_and_is_recallable() -> N
     assert len(hits) == 1
     assert hits[0].record.id == record.id
     assert hits[0].evidence[0].quote == "Refunds over $500 require manager approval."
+
+
+async def test_schedule_document_returns_before_processing_and_runs_in_background() -> None:
+    llm = TokenReportingLLM(
+        [
+            compiled(
+                procedure(
+                    trigger="customer requests a refund over $500",
+                    lesson="require manager approval before approving the refund",
+                    quote="Refunds over $500 require manager approval.",
+                    rule_key="refund-approval",
+                    section="Refunds",
+                )
+            )
+        ]
+    )
+    engine = make_engine(
+        llm=llm,
+        mapping={"customer requests a refund over $500": 0, "refund request": 0},
+    )
+    text = "## Refunds\nRefunds over $500 require manager approval."
+    result = await engine.schedule_document(
+        SCOPE,
+        title="Refund Policy",
+        text=text,
+        document_key="refund-policy",
+        kind=DocumentKind.POLICY,
+    )
+    assert result.status == "scheduled"
+    assert result.version == 1
+    assert llm.calls == []
+    staged_doc = await engine.get_document(SCOPE, result.document_id)
+    assert staged_doc is not None
+    assert staged_doc.status == "pending"
+
+    await engine.wait_for_documents()
+
+    document = await engine.get_document(SCOPE, result.document_id)
+    assert document is not None
+    assert document.status == "ready"
+    assert document.error is None
+    assert document.stats is not None
+    assert document.stats.chunks_total == 1
+    assert document.stats.chunks_processed == 1
+    assert document.stats.procedures_extracted == 1
+    assert document.stats.llm_calls == 1
+    assert document.stats.prompt_tokens == 10
+    assert document.stats.completion_tokens == 5
+    assert document.stats.total_tokens == 15
+    assert document.stats.embedding_calls == 1
+    assert document.stats.embedded_texts == 1
+    assert document.stats.duration_seconds >= 0.0
+    records = await engine.list_memories(SCOPE)
+    assert len(records) == 1
+    summaries = await engine.list_documents(SCOPE)
+    assert summaries[0].status == "ready"
+    assert summaries[0].rule_count == 1
+    assert summaries[0].stats == document.stats
+
+    again = await engine.schedule_document(
+        SCOPE, title="Refund Policy", text=text, document_key="refund-policy"
+    )
+    assert again.status == "unchanged"
+    await engine.close()
+
+
+async def test_background_document_failure_is_recorded_and_retry_creates_new_version() -> None:
+    llm = SequenceLLM()
+    engine = make_engine(
+        llm=llm,
+        mapping={"customer requests a refund over $500": 0},
+    )
+    text = "## Refunds\nRefunds over $500 require manager approval."
+    scheduled = await engine.schedule_document(
+        SCOPE, title="Refund Policy", text=text, document_key="refund-policy"
+    )
+    await engine.wait_for_documents()
+
+    failed = await engine.get_document(SCOPE, scheduled.document_id)
+    assert failed is not None
+    assert failed.status == "failed"
+    assert failed.error is not None
+    assert "no scripted response" in failed.error
+    assert await engine.list_memories(SCOPE) == []
+
+    llm.enqueue(
+        compiled(
+            procedure(
+                trigger="customer requests a refund over $500",
+                lesson="require manager approval before approving the refund",
+                quote="Refunds over $500 require manager approval.",
+                rule_key="refund-approval",
+            )
+        )
+    )
+    retry = await engine.ingest_document(
+        SCOPE, title="Refund Policy", text=text, document_key="refund-policy"
+    )
+    assert retry.status == "ingested"
+    assert retry.version == 2
+    ready = await engine.get_document(SCOPE, retry.document_id)
+    assert ready is not None
+    assert ready.status == "ready"
+    await engine.close()
+
+
+async def test_resume_pending_document_processes_it_and_marks_interrupted_failed() -> None:
+    store = InMemoryStore()
+    pending_text = "Rule A applies to trigger a."
+    pending = DocumentVersion(
+        scope=SCOPE,
+        document_key="pending-doc",
+        title="Pending",
+        kind=DocumentKind.SOP,
+        version=1,
+        content_hash=content_hash(normalize_document_text(pending_text)),
+        ingested_at=NOW,
+        status="pending",
+    )
+    await store.add_document(
+        pending,
+        [
+            DocumentChunk(
+                document_id=pending.id,
+                ordinal=0,
+                text=pending_text,
+                section=None,
+            )
+        ],
+    )
+    interrupted = DocumentVersion(
+        scope=SCOPE,
+        document_key="interrupted-doc",
+        title="Interrupted",
+        kind=DocumentKind.SOP,
+        version=1,
+        content_hash=content_hash("interrupted"),
+        ingested_at=NOW,
+        status="processing",
+    )
+    await store.add_document(interrupted, [])
+
+    llm = SequenceLLM(
+        [
+            compiled(
+                procedure(
+                    trigger="trigger a",
+                    lesson="do A",
+                    quote="Rule A applies",
+                    rule_key="rule-a",
+                )
+            )
+        ]
+    )
+    engine = make_engine(llm=llm, mapping={"trigger a": 0}, store=store)
+    assert await engine.resume_pending_documents() == 1
+    await engine.wait_for_documents()
+
+    resumed = await engine.get_document(SCOPE, pending.id)
+    assert resumed is not None
+    assert resumed.status == "ready"
+    failed = await engine.get_document(SCOPE, interrupted.id)
+    assert failed is not None
+    assert failed.status == "failed"
+    assert failed.error is not None
+    assert "interrupted" in failed.error
+    assert len(await engine.list_memories(SCOPE)) == 1
+    await engine.close()
 
 
 async def test_identical_document_is_unchanged_and_writes_nothing() -> None:

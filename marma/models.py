@@ -29,6 +29,22 @@ class DocumentKind(StrEnum):
     OTHER = "other"
 
 
+DocumentStatus = Literal["pending", "processing", "ready", "failed"]
+
+
+class DocumentProcessingStats(BaseModel):
+    chunks_total: int = 0
+    chunks_processed: int = 0
+    procedures_extracted: int = 0
+    llm_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    embedding_calls: int = 0
+    embedded_texts: int = 0
+    duration_seconds: float = 0.0
+
+
 class Scope(BaseModel):
     tenant_id: str
     user_id: str | None = None
@@ -107,6 +123,9 @@ class DocumentVersion(BaseModel):
     source_uri: str | None = None
     effective_at: datetime | None = None
     ingested_at: datetime
+    status: DocumentStatus = "ready"
+    error: str | None = None
+    stats: DocumentProcessingStats | None = None
 
 
 class DocumentChunk(BaseModel):

@@ -112,6 +112,36 @@ Recall hits carry active `evidence` links; agents can read cited passages with
 `ingest_document(title, text, ...)` accepts text only; file/folder ingestion and
 `forget_document` stay CLI/admin-only.
 
+Document processing involves per-chunk LLM extraction and can take a while, so uploads
+can run in the background with `await engine.schedule_document(...)`. It stores the new
+version and chunks immediately and returns `status="scheduled"`; poll `get_document()` or
+`list_documents()` for the version's `status` and `error`:
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Version and chunks are stored, waiting to start |
+| `processing` | Chunk compilation, embedding, and reconciliation are running |
+| `ready` | Processing finished (ingested or no procedures found) |
+| `failed` | Processing raised an error; `error` has the message |
+
+Re-uploading unchanged content while a version is `ready` returns `unchanged`; while it is
+`pending` or `processing` it returns `scheduled` for the existing version; after `failed`
+it creates a new version to retry. `ingest_document(...)` remains the blocking variant.
+`schedule_document` runs on the current asyncio event loop, so the process must stay
+alive; `engine.close()` waits for scheduled work to finish. The MCP `ingest_document` tool
+and the demo console's upload both schedule in the background. On startup, pending
+versions left by a previous process are resumed with `resume_pending_documents()`, and
+versions left `processing` are marked `failed` so they can be retried.
+
+Each processing run records stats on the version and returns them on
+`DocumentIngestResult.stats`: chunks processed, procedures extracted, LLM calls, prompt /
+completion / total tokens, embedding calls/texts, and duration. Logs report per-chunk
+progress and a final summary at `INFO`, and failures include partial usage. Token counts
+come from providers that report usage (the bundled OpenAI provider does; custom providers
+can call `marma.usage.record_llm_usage(...)`). The CLI prints the summary after
+`marma docs add` and in `marma docs show`; the demo UI shows the same summary on each
+processed document and toasts it when background processing finishes.
+
 The local demo console (`make run-ui`) also includes a **Documents** tab for uploading
 `.md`/`.txt` files or pasting text, inspecting current and retired rules, and asking
 citation-backed questions over uploaded documents.

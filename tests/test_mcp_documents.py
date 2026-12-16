@@ -51,7 +51,8 @@ async def client_for(engine: MarmaEngine) -> AsyncIterator[Client]:
 
 
 async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
-    async with client_for(make_engine()) as client:
+    engine = make_engine()
+    async with client_for(engine) as client:
         ingested = await client.call_tool(
             "ingest_document",
             {
@@ -62,10 +63,11 @@ async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
             },
         )
         ingest_body = ingested.structured_content
-        assert ingest_body["status"] == "ingested"
+        assert ingest_body["status"] == "scheduled"
         assert ingest_body["version"] == 1
-        assert len(ingest_body["created"]) == 1
         document_id = ingest_body["document_id"]
+
+        await engine.wait_for_documents()
 
         listed = await client.call_tool("list_documents", {})
         list_body = listed.structured_content
@@ -74,6 +76,7 @@ async def test_mcp_ingest_document_list_recall_and_read_source() -> None:
         assert summary["document_key"] == "refund-policy"
         assert summary["version"] == 1
         assert summary["kind"] == "policy"
+        assert summary["status"] == "ready"
         assert summary["rule_count"] == 1
 
         recalled = await client.call_tool("recall", {"query": "refund request"})
