@@ -1,8 +1,6 @@
 # marma
 
-A framework-agnostic memory layer for AI agents and LLM applications. `marma` turns any text or event — chat messages, app events, documents, notes, or anything else you can describe — into reusable procedural lessons (`trigger_condition -> lesson`), stores them in a single SQLite file, and recalls the relevant lessons when a similar situation comes up, so your agent can apply past experience instead of starting from zero.
-
-Marma uses an LLM to extract lessons and reconcile new information with existing memories, and embeddings to retrieve the relevant ones later. It works with OpenAI and any OpenAI-compatible endpoint, including Ollama, Groq, and OpenRouter.
+**Marma is a SQLite-backed memory layer for AI agents.** It turns conversations, events, and documents into reusable procedural lessons, then recalls relevant lessons when they’re needed. It works with OpenAI and compatible LLM and embedding providers.
 
 ## Install
 
