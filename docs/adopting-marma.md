@@ -16,10 +16,10 @@ Before writing code, answer three questions:
 
 ```bash
 # pip, pinned to a released git tag (recommended)
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 
 # or Poetry
-poetry add "git+https://github.com/kharkar1148/marma.git@v0.0.4"
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.0"
 
 # or from a local checkout, in editable mode
 pip install -e /path/to/marma
@@ -217,4 +217,3 @@ await engine.close()
 - [ ] Daily `consolidate` and `prune` scheduled
 - [ ] Backups in place, and privacy review done for what gets sent to providers
 - [ ] Tests use a temporary database and fake providers
-

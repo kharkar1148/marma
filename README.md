@@ -11,10 +11,10 @@ release tag:
 
 ```bash
 # pip, pinned to a released git tag (recommended)
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 
 # or Poetry, in your application's project
-poetry add "git+https://github.com/kharkar1148/marma.git@v0.0.4"
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.0"
 
 # or from a local checkout, in editable mode
 pip install -e /path/to/marma
@@ -319,7 +319,7 @@ agents in OpenCode, Claude Desktop, Cursor, and other MCP hosts can use memory a
 Install the `mcp` extra and run `marma-mcp` (or `python -m marma.mcp`):
 
 ```bash
-pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 ```
 
 Point the host at an absolute `MARMA_DB_PATH` and a scope:
@@ -367,9 +367,9 @@ Pass `llm=` or `embedder=` to use your own provider implementation. Any object w
 
 ## Evaluations
 
-`marma` ships with an evaluation harness that measures four layers of behavior:
-extraction, reconciliation, recall, and advice. The fastest run is fully offline
-and needs no API key:
+`marma` ships with an evaluation harness covering five behavior layers: extraction,
+reconciliation, document procedure compilation, recall, and advice. The deterministic
+replay suite runs offline and needs no API key:
 
 ```bash
 make eval
@@ -411,35 +411,35 @@ the demo UI with `make run-ui`.
 
 The package version is derived from the git tag at build time by
 [`poetry-dynamic-versioning`](https://github.com/mtkennerly/poetry-dynamic-versioning).
-Release tags must look like `v0.0.4` (a `v` followed by a three-part version).
-Pre-release tags must look like `v0.0.4-dev1`; the number is required. A tag
-without one (`v0.0.4-dev`) is ignored, because it would serialize to `0.0.4`
+Release tags must look like `v0.1.0` (a `v` followed by a three-part version).
+Pre-release tags must look like `v0.1.0-dev1`; the number is required. A tag
+without one (`v0.1.0-dev`) is ignored, because it would serialize to `0.1.0`
 and be indistinguishable from the release.
 
-To publish a new version, tag the commit and install/build from that tag:
+For example, the `v0.1.0` release was tagged and built like this:
 
 ```bash
-git tag -a v0.0.4 -m "v0.0.4"
-git push origin v0.0.4
+git tag -a v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
 
-poetry build                       # produces marma-0.0.4.tar.gz / .whl
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+poetry build                       # produces marma-0.1.0.tar.gz / .whl
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 ```
 
 For local testing, either install an untagged commit or use a dev tag:
 
 ```bash
-# Untagged commit: 0.0.4.post2.dev0+3779705
+# Untagged commit: 0.1.0.post2.dev0+3779705
 pip install "marma @ git+https://github.com/kharkar1148/marma.git@<commit-sha>"
 
-# Dev tag: 0.0.4.dev1
-git tag -a v0.0.4-dev1 -m "v0.0.4-dev1"
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.0.4-dev1"
+# Dev tag: 0.1.0.dev1
+git tag -a v0.1.0-dev1 -m "v0.1.0-dev1"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0-dev1"
 ```
 
 If a release tag and a dev tag point at the same commit, the release tag wins.
-Note that PEP 440 sorts `0.0.4.dev1` before the `0.0.4` release, so pip will not
-"upgrade" from `0.0.4` to `0.0.4.dev1` unless you pass `--force-reinstall`.
+Note that PEP 440 sorts `0.1.0.dev1` before the `0.1.0` release, so pip will not
+"upgrade" from `0.1.0` to `0.1.0.dev1` unless you pass `--force-reinstall`.
 
 ### SQLite schema migrations
 

@@ -13,7 +13,7 @@ Install the package with the `mcp` extra:
 
 ```bash
 # from a release tag
-pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.0.4"
+pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 
 # or from a local checkout
 pip install -e ".[mcp]"
