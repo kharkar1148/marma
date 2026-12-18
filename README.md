@@ -1,6 +1,21 @@
 # marma
 
-**Marma is a SQLite-backed memory layer for AI agents.** It turns conversations, events, and documents into reusable procedural lessons, then recalls relevant lessons when they’re needed. It works with OpenAI and compatible LLM and embedding providers.
+**Marma is a self-updating memory layer for AI agents.** When your app sends it conversations,
+events, or documents, Marma extracts reusable lessons and reconciles them with existing
+memories—adding, refining, superseding, or leaving them unchanged as appropriate—then recalls
+relevant lessons later. Your application chooses what to send and recall. The engine uses a `MemoryStore` protocol, with SQLite as the included backend; custom stores can be wired in by implementing the protocol. It works with OpenAI and compatible LLM and embedding providers.
+
+## What it can be used for
+
+Marma is a building block, not a ready-made assistant. Possible experiments include:
+
+- keeping personal preferences or recurring routines available to an assistant;
+- turning resolved support cases into reusable lessons;
+- capturing project or operations practices from events and notes;
+- extracting cited procedures from policies and runbooks.
+
+These are starting points for experimenting with Marma. You choose what it learns from and
+when to bring those lessons back into your application.
 
 ## Install
 
@@ -19,6 +34,13 @@ pip install -e /path/to/marma
 ```
 
 Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `OPENAI_API_KEY`.
+
+## Try the CLI
+
+```bash
+marma init   # create a database and print MCP host configuration
+marma demo   # see memory and recall in action; offline without an embedding API key
+```
 
 ## Configure
 
@@ -77,11 +99,9 @@ specific memory that supports it.
 
 ### Document-backed procedures (experimental)
 
-Drop an SOP, policy, contract, or note into marma to extract cited procedures. Every upload
-is an independent source; Marma does not compare document versions or skip repeated content.
-Extracted procedures go through the normal memory reconciliation flow, which can match them
-to existing memories. Source text is retained for citations. Document support currently
-accepts `.md`/`.markdown`/`.txt` text (no PDF/OCR yet).
+Ingest an SOP, policy, or note to extract procedures with source citations. Sources
+are stored independently, and their text is retained for citations. Supported formats are
+`.md`, `.markdown`, and `.txt`; PDF, OCR, image, and other file-format support is planned.
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
@@ -91,10 +111,6 @@ marma docs remove <document_id>
 ```
 
 ```python
-# inside an async function, with engine = create_engine()
-from marma import DocumentKind, Scope, format_recall
-
-scope = Scope(tenant_id="acme", app_id="support-bot")
 result = await engine.ingest_document(
     scope,
     title="Refund Policy",
@@ -106,51 +122,10 @@ hits = await engine.recall(scope, "customer wants a refund")
 print(format_recall(hits))  # includes <source ...> citations with quote/section
 ```
 
-Recall hits carry active `evidence` links; agents can read cited passages with
-`read_source(document_id, chunk_id)` or inspect `list_documents()` over MCP. The MCP tool
-`ingest_document(title, text, ...)` accepts text only; file/folder ingestion and
-`forget_document` stay CLI/admin-only.
-
-Document processing involves per-chunk LLM extraction and can take a while, so uploads
-can run in the background with `await engine.schedule_document(...)`. It stores the source
-and chunks immediately and returns `status="scheduled"`; poll `get_document()` or
-`list_documents()` for the source's `status` and `error`:
-
-| Status | Meaning |
-| --- | --- |
-| `pending` | Source and chunks are stored, waiting to start |
-| `processing` | Chunk compilation, embedding, and reconciliation are running |
-| `ready` | Processing finished (ingested or no procedures found) |
-| `failed` | Processing raised an error; `error` has the message |
-
-Repeated uploads are processed independently, even if the text is identical. Memory
-reconciliation determines whether extracted procedures are new, duplicates, or supersede
-existing memories. An empty source does not retire memories from another source.
-`ingest_document(...)` is the blocking variant.
-`schedule_document` runs on the current asyncio event loop, so the process must stay
-alive; `engine.close()` waits for scheduled work to finish. The MCP `ingest_document` tool
-and the demo console's upload both schedule in the background. On startup, pending
-sources left pending by a previous process are resumed with `resume_pending_documents()`,
-and sources left `processing` are marked `failed` so they can be retried.
-
-Each processing run records stats on the source and returns them on
-`DocumentIngestResult.stats`: chunks processed, procedures extracted, LLM calls, prompt /
-completion / embedding / total tokens, embedding calls/texts, and duration. Processing has
-a hard 1,000,000-token budget per source across LLM prompts, completions, and embedding
-inputs. Configure it with `MARMA_DOCUMENT_TOKEN_LIMIT` (must be a positive integer).
-The OpenAI provider uses response usage; providers without usage metadata are conservatively
-estimated. Calls are rejected before dispatch when their estimated input plus bounded output
-cannot fit in the remaining budget. Logs report per-chunk
-progress and a final summary at `INFO`, and failures include partial usage. Custom LLM
-providers must honor the `max_completion_tokens` argument and should report usage with
-`marma.usage.record_llm_usage(...)`; custom embedders can report input usage with
-`marma.usage.record_embedding_usage(...)`. The CLI prints the summary after
-`marma docs add` and in `marma docs show`; the demo UI shows the same summary on each
-processed document and toasts it when background processing finishes.
-
-The local demo console (`make run-ui`) also includes a **Documents** tab for uploading
-`.md`/`.markdown`/`.txt` files or pasting text, inspecting stored sources and their rules, and asking
-citation-backed questions over uploaded documents.
+For large uploads, use `schedule_document(...)` and poll the document status. See the
+[adoption guide](docs/adopting-marma.md) for background processing, token budgets, and stats.
+The local demo console (`make run-ui`) also has a Documents tab for uploading and querying
+sources.
 
 ## Using marma in your app
 
@@ -191,63 +166,9 @@ Stop the engine when the app shuts down:
 await engine.close()
 ```
 
-### Sync app (Flask, Django, scripts)
-
-Run one event loop in a background thread, and submit coroutines to it:
-
-```python
-# marma_client.py
-import asyncio
-import threading
-
-from marma import Scope, create_engine, format_recall
-
-engine = create_engine()
-
-_loop = asyncio.new_event_loop()
-threading.Thread(target=_loop.run_forever, daemon=True).start()
-
-
-def _run(coro):
-    return asyncio.run_coroutine_threadsafe(coro, _loop).result()
-
-
-def recall_block(scope: Scope, query: str) -> str:
-    return format_recall(_run(engine.recall(scope, query, limit=5)))
-
-
-def remember(scope: Scope, text: str):
-    return _run(engine.remember(scope, text))
-
-
-def maintain(scope: Scope):
-    return _run(engine.consolidate(scope)), _run(engine.prune(scope))
-```
-
-```python
-# in a request handler
-from flask import request
-import marma_client as memory
-from marma import Scope
-
-@app.post("/chat")
-def chat():
-    scope = Scope(tenant_id="acme", user_id=request.headers["X-User-Id"], app_id="support-bot")
-    message = request.json["message"]
-
-    system_prompt = base_prompt + "\n\n" + memory.recall_block(scope, message)
-    reply = call_llm(system_prompt, message)  # your LLM call
-
-    # Only remember outcomes worth learning, not every message:
-    # memory.remember(scope, "Refund approved after manager review.")
-    return {"reply": reply}
-```
-
-Notes for sync apps:
-
-- Don't use `--preload` with Gunicorn. The background thread must start in each worker, not before the fork.
-- `remember` makes LLM calls and can take a second or more. If the request can't wait, move it to a background job.
-- Run `maintain(scope)` on a schedule, such as a daily cron job.
+For synchronous frameworks (Flask, Django, or scripts), run Marma's async calls on a
+background event loop. See the [adoption guide](docs/adopting-marma.md) for a sync example
+and deployment notes.
 
 ## Events
 
@@ -267,11 +188,12 @@ await engine.ingest_event(
 
 Routine event types (`heartbeat`, `ping`, `poll`, `page_view`) are skipped without an LLM call.
 
-## Scopes
+## Scopes and isolation
 
-Every read and write takes a `Scope(tenant_id, user_id, app_id, namespace)`. A memory is
-only visible when all four fields match the scope that wrote it, so one database can serve
-several apps, tenants, and users without mixing their memories.
+Every read and write takes a `Scope(tenant_id, user_id, app_id, namespace)`. The SQLite store
+matches all four fields when retrieving memories, so one database can hold separate memory
+sets for different tenants, users, apps, or environments. For example, a support agent can
+use a different scope from a personal assistant, or each customer can have a separate tenant.
 
 ```python
 scope = Scope(
@@ -288,8 +210,11 @@ scope = Scope(
 - **App id** separates different applications or agents in the same tenant.
 - **Namespace** is a free-form partition for anything else, such as environments.
 
-For example, `acme/alice/support-bot` cannot see `acme/bob/support-bot` (different user),
-`beta/alice/support-bot` (different tenant), or `acme/alice/marketing-bot` (different app).
+For example, a query scoped to `acme/alice/support-bot` does not retrieve records scoped to
+`acme/bob/support-bot`, `beta/alice/support-bot`, or `acme/alice/marketing-bot`.
+
+Scopes are a data-partitioning mechanism, **not an authorization boundary**. Your application
+must decide which scopes each caller is allowed to use.
 
 The MCP server maps these fields to `MARMA_MCP_TENANT_ID`, `MARMA_MCP_USER_ID`,
 `MARMA_MCP_APP_ID`, and `MARMA_MCP_NAMESPACE`; see [docs/mcp.md](docs/mcp.md).
@@ -320,31 +245,9 @@ Install the `mcp` extra and run `marma-mcp` (or `python -m marma.mcp`):
 pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
 ```
 
-Point the host at an absolute `MARMA_DB_PATH` and a scope:
-
-```jsonc
-{
-  "mcp": {
-    "servers": {
-      "marma": {
-        "type": "local",
-        "command": ["marma-mcp"],
-        "environment": {
-          "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
-          "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
-          "MARMA_MCP_TENANT_ID": "you",
-          "MARMA_MCP_APP_ID": "opencode"
-        }
-      }
-    }
-  }
-}
-```
-
-The server exposes `recall`, `list_memories`, `advise`, `remember`, `store_memory`,
-`ingest_event`, `ingest_document`, `list_documents`, `read_source`, `forget`,
-`consolidate`, and `prune`. See [docs/mcp.md](docs/mcp.md) for the full tool reference
-and host configs for OpenCode, Claude Desktop, and Cursor.
+Configure the host with an absolute `MARMA_DB_PATH` and a memory scope. The server provides
+tools for recall, advice, writing memories, document ingestion, and maintenance. See the
+[MCP guide](docs/mcp.md) for host-specific setup and the full tool reference.
 
 ## Customizing
 
@@ -362,6 +265,10 @@ engine = create_engine(
 ```
 
 Pass `llm=` or `embedder=` to use your own provider implementation. Any object with the matching `extract` or `embed` method works.
+
+`MarmaEngine` accepts a `MemoryStore` implementation. `create_engine()` currently creates
+the built-in SQLite store; custom backends can be wired in when constructing the engine.
+Document ingestion also requires a store that implements `DocumentStore`.
 
 ## Evaluations
 
@@ -444,8 +351,16 @@ Note that PEP 440 sorts `0.1.0.dev1` before the `0.1.0` release, so pip will not
 Schema migrations live in `marma/stores/migrations/versions/` and are applied automatically by `create_engine()` when it opens the database. To add a migration, update the SQLAlchemy table definitions, generate a revision with `poetry run alembic revision --autogenerate -m "describe change"`, then review and test the generated migration. Alembic autogeneration does not manage the FTS5 virtual table; migrations that change it need explicit SQL operations.
 
 
-## License & Disclaimer
+## Data, license, and disclaimer
 
-Distributed under the MIT License. See `LICENSE` for more information.
+Text you submit is sent to the configured LLM and embedding providers. The SQLite database
+is not encrypted. Review your providers' data terms and protect the database accordingly;
+see the [adoption guide](docs/adopting-marma.md) for more on privacy and operations.
 
-**Disclaimer:** This is an experimental, non-commercial open-source project provided free of charge ("as is"). In accordance with §§ 521, 523, 524 BGB, liability is limited to intent and gross negligence. Users configure their own third-party LLM API keys and manage their own local SQLite databases; the author(s) assume no responsibility for API costs, data loss, or outputs/advice generated by third-party language models.
+Distributed under the MIT License; see [`LICENSE`](LICENSE).
+
+I built Marma as a personal experiment to learn about AI memory, and currently use it
+non-commercially. This describes my use of the project, not a restriction on use under the
+MIT License.
+
+**Disclaimer:** This is an experimental open-source project provided free of charge ("as is"). In accordance with §§ 521, 523, 524 BGB, liability is limited to intent and gross negligence. Users configure their own third-party LLM API keys and manage their own local SQLite databases; the author(s) assume no responsibility for API costs, data loss, or outputs/advice generated by third-party language models.
