@@ -172,13 +172,37 @@ function loadScope() {
 
 /* -------------------------------------------------------------------- api */
 
+let apiConfigPromise = null;
+
+function getApiConfig() {
+  if (!apiConfigPromise) {
+    apiConfigPromise = fetch("/api/config")
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || response.statusText);
+        if (!data.csrf_token) throw new Error("CSRF token is unavailable.");
+        return data;
+      })
+      .catch((error) => {
+        apiConfigPromise = null;
+        throw error;
+      });
+  }
+  return apiConfigPromise;
+}
+
 async function api(path, body) {
+  const headers = {};
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    headers["X-CSRF-Token"] = (await getApiConfig()).csrf_token;
+  }
   const options =
     body === undefined
       ? {}
       : {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(body),
         };
   const response = await fetch(path, options);
@@ -188,7 +212,12 @@ async function api(path, body) {
 }
 
 async function apiForm(path, formData) {
-  const response = await fetch(path, { method: "POST", body: formData });
+  const csrfToken = (await getApiConfig()).csrf_token;
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: formData,
+  });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || response.statusText);
   return data;
@@ -1051,14 +1080,8 @@ function applyMemoryFilters() {
 
   const columns = [
     "Scope",
-    "Status",
-    "Horizon",
-    "Trigger",
-    "Lesson",
-    "Tags",
-    "Salience",
-    "Reinforced",
-    "Expires",
+    "Memory",
+    "Details",
     "Actions",
   ];
   const head = el(
@@ -1069,28 +1092,48 @@ function applyMemoryFilters() {
   const body = el("tbody");
   for (const row of rows) {
     const scope = [row.app_id, row.user_id].filter(Boolean).join(" / ") || "—";
+    const details = el(
+      "div",
+      { class: "memory-details" },
+      el(
+        "div",
+        { class: "memory-badges" },
+        statusBadge(row.status),
+        el("span", { class: "badge", text: humanize(row.horizon) }),
+      ),
+      tagList(row.tags, "tag-list compact"),
+      el("p", {
+        class: "memory-stats muted small",
+        text:
+          `Salience ${Number(row.salience).toFixed(2)} · ` +
+          `Reinforced ${row.reinforcement_count}`,
+      }),
+      row.expires_at
+        ? el("p", {
+            class: "memory-stats muted small",
+            text: `Expires ${formatDate(row.expires_at)}`,
+          })
+        : null,
+    );
     body.append(
       el(
         "tr",
         {},
         el("td", { class: "cell-scope", "data-label": "Scope", text: scope }),
-        el("td", { class: "cell-status", "data-label": "Status" }, statusBadge(row.status)),
-        el("td", { "data-label": "Horizon", text: humanize(row.horizon) }),
-        el("td", { class: "cell-trigger", "data-label": "Trigger", text: row.trigger_condition }),
-        el("td", { class: "cell-lesson", "data-label": "Lesson", text: row.lesson }),
         el(
           "td",
-          { "data-label": "Tags" },
-          tagList(row.tags, "tag-list compact") || el("span", { class: "muted", text: "—" }),
+          { class: "cell-memory", "data-label": "Memory" },
+          el("span", { class: "memory-field-label", text: "When" }),
+          el("div", { class: "cell-trigger", text: row.trigger_condition }),
+          el("span", { class: "memory-field-label", text: "Lesson" }),
+          el("div", { class: "cell-lesson", text: row.lesson }),
         ),
-        el("td", { "data-label": "Salience", text: Number(row.salience).toFixed(2) }),
-        el("td", { "data-label": "Reinforced", text: String(row.reinforcement_count) }),
-        el("td", { class: "cell-date", "data-label": "Expires", text: formatDate(row.expires_at) }),
-        el("td", { "data-label": "Actions" }, deleteButton(row)),
+        el("td", { class: "cell-details", "data-label": "Details" }, details),
+        el("td", { class: "cell-actions", "data-label": "Actions" }, deleteButton(row)),
       ),
     );
   }
-  container.append(el("table", {}, el("thead", {}, head), body));
+  container.append(el("table", { class: "memory-table" }, el("thead", {}, head), body));
 }
 
 function deleteButton(row) {
@@ -1149,9 +1192,9 @@ async function refreshMemories({ silent = false } = {}) {
 const TAB_NAMES = [
   "remember",
   "documents",
+  "event",
   "recall",
   "advise",
-  "event",
   "maintenance",
   "memories",
 ];
@@ -1429,7 +1472,7 @@ function setupForms() {
 async function loadConfig() {
   const target = $("#config");
   try {
-    const config = await api("/api/config");
+    const config = await getApiConfig();
     target.replaceChildren(
       el("span", { class: "status-dot online", "aria-hidden": "true" }),
       el("span", { class: "config-item", title: config.db_path, text: shortPath(config.db_path) }),

@@ -39,6 +39,7 @@ def test_memories_api_filters_and_deletes_only_in_selected_scope(
     server.run(server.engine._store.add(other_record, vector))
 
     client = server.app.test_client()
+    csrf_token = client.get("/api/config").json["csrf_token"]
     query = "tenant_id=tenant&app_id=selected&namespace=support"
     listed = client.get(f"/api/memories?{query}")
     assert [row["id"] for row in listed.json] == [selected_record.id]
@@ -46,6 +47,7 @@ def test_memories_api_filters_and_deletes_only_in_selected_scope(
     deleted = client.post(
         "/api/memories/delete",
         json={"scope": selected.model_dump(), "ids": [other_record.id]},
+        headers={"X-CSRF-Token": csrf_token},
     )
     assert deleted.json == {"deleted": 0}
     assert server.run(server.engine._store.get(other_record.id)) is not None
@@ -68,9 +70,22 @@ def test_documents_ask_clamps_limit_to_25(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(server.engine, "advise", advise)
 
     client = server.app.test_client()
+    denied = client.post(
+        "/api/documents/ask",
+        json={"question": "refund policy?", "limit": 1000},
+    )
+    assert denied.status_code == 403
+    denied_upload = client.post(
+        "/api/documents",
+        data={"title": "Injected", "text": "untrusted"},
+    )
+    assert denied_upload.status_code == 403
+
+    csrf_token = client.get("/api/config").json["csrf_token"]
     response = client.post(
         "/api/documents/ask",
         json={"question": "refund policy?", "limit": 1000},
+        headers={"X-CSRF-Token": csrf_token},
     )
     assert response.status_code == 200
     assert recall.await_args.kwargs["limit"] == 100

@@ -12,14 +12,16 @@ use a different file (for example, a temporary one for smoke tests).
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+import secrets
 import threading
 from pathlib import Path
 from typing import Any
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, abort, jsonify, request, send_from_directory, session
 from sqlalchemy import create_engine as create_sync_engine
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -51,6 +53,20 @@ _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True).start()
 
 app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="/static")
+app.secret_key = secrets.token_bytes(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+
+
+@app.before_request
+def require_csrf_token() -> None:
+    if request.path.startswith("/api/") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        expected = session.get("csrf_token")
+        supplied = request.headers.get("X-CSRF-Token", "")
+        if not expected or not hmac.compare_digest(supplied, expected):
+            abort(403, description="Missing or invalid CSRF token.")
 
 
 def run(coro: Any) -> Any:
@@ -191,11 +207,16 @@ def index() -> Any:
 
 @app.get("/api/config")
 def config() -> Any:
+    csrf_token = session.get("csrf_token")
+    if csrf_token is None:
+        csrf_token = secrets.token_urlsafe(32)
+        session["csrf_token"] = csrf_token
     return jsonify(
         {
             "db_path": str(DB_PATH),
             "llm_model": settings.llm_model,
             "embedding_model": settings.embedding_model,
+            "csrf_token": csrf_token,
         }
     )
 

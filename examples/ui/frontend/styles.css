@@ -990,6 +990,26 @@ table {
   font-size: 0.84rem;
 }
 
+.memory-table {
+  table-layout: fixed;
+}
+
+.memory-table th:nth-child(1) {
+  width: 14%;
+}
+
+.memory-table th:nth-child(2) {
+  width: 50%;
+}
+
+.memory-table th:nth-child(3) {
+  width: 26%;
+}
+
+.memory-table th:nth-child(4) {
+  width: 10%;
+}
+
 th,
 td {
   min-width: 0;
@@ -1029,6 +1049,44 @@ th {
 
 .cell-trigger {
   font-weight: 600;
+}
+
+.memory-field-label {
+  display: block;
+  margin-top: 0.4rem;
+  font-size: 0.64rem;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.memory-field-label:first-child {
+  margin-top: 0;
+}
+
+.cell-lesson {
+  margin-top: 0.08rem;
+  line-height: 1.5;
+}
+
+.memory-details {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.memory-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.memory-stats {
+  margin: 0;
+}
+
+.cell-actions {
+  white-space: nowrap;
 }
 
 .table-wrap .tag-list {
