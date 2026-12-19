@@ -17,6 +17,12 @@ Marma is a building block, not a ready-made assistant. Possible experiments incl
 These are starting points for experimenting with Marma. You choose what it learns from and
 when to bring those lessons back into your application.
 
+If you want to click around before writing code, there is a local demo UI: set up the
+project as described in [Install](#install), configure `MARMA_API_KEY` (or a keyless
+endpoint) as in [Configure](#configure), then run `make run-ui` and open the console in
+your browser. It is a development and example tool with no authentication; see
+[Development](#development) for details.
+
 ## Install
 
 `marma` is not on PyPI yet. Install it from a local checkout or directly from a
