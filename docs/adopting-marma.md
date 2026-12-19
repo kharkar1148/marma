@@ -29,19 +29,32 @@ pip install -e /path/to/marma
 
 ## 3. Configure
 
-Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed). For local development, `make env` creates `envs/.env` from the bundled template; fill in `OPENAI_API_KEY` and adjust the models if needed.
+Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed). For local development, `make env` creates `envs/.env` from the bundled template; fill in `MARMA_API_KEY` and adjust the models if needed.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes, unless set below | Used for both LLM and embeddings |
-| `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction, reconciliation, advice, and document compilation |
-| `MARMA_EMBEDDING_API_KEY` | No | Overrides `OPENAI_API_KEY` for embeddings |
-| `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. Must support structured outputs |
+| `MARMA_PROVIDER` | No | `openai` (default) or `litellm`. Install the LiteLLM extra with `pip install 'marma[litellm]'` |
+| `MARMA_API_KEY` | Yes for `openai` unless `MARMA_BASE_URL` is set | Used for both chat and embeddings. Optional for keyless local endpoints and for LiteLLM when provider-native keys are configured |
+| `MARMA_BASE_URL` | No | OpenAI-compatible endpoint, LiteLLM proxy, or local server |
+| `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. For `litellm`, use a provider prefix such as `ollama/llama3.1` |
 | `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
-| `MARMA_EMBEDDING_DIMENSIONS` | No | Defaults to 1536 for the OpenAI model. Set this when using a model that returns other dimensions |
-| `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |
+| `MARMA_EMBEDDING_DIMENSIONS` | Required for `litellm` | Defaults to 1536 for `openai`. Must match the dimensions the embedding model returns |
 | `MARMA_DOCUMENT_TOKEN_LIMIT` | No | Hard per-document token budget across LLM prompts, completions, and embedding inputs. Default `1000000` |
 | `MARMA_DB_PATH` | No | Default `data/marma.db` under the working directory. Set an absolute path in production |
+
+For a keyless local model with Ollama:
+
+```bash
+MARMA_PROVIDER=litellm
+MARMA_LLM_MODEL=ollama/llama3.1
+MARMA_EMBEDDING_MODEL=ollama/nomic-embed-text
+MARMA_EMBEDDING_DIMENSIONS=768
+```
+
+**Migrating from earlier releases:** `OPENAI_API_KEY`, `MARMA_LLM_API_KEY`, and
+`MARMA_EMBEDDING_API_KEY` are no longer read. Rename your key to `MARMA_API_KEY`, merge
+the old `MARMA_LLM_BASE_URL` / `MARMA_EMBEDDING_BASE_URL` values into `MARMA_BASE_URL`,
+and select a backend with `MARMA_PROVIDER`.
 
 **Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
 
@@ -52,7 +65,7 @@ Create one engine when the application starts and reuse it for the life of the p
 ```python
 from marma import Scope, create_engine
 
-engine = create_engine()  # reads MARMA_* and OPENAI_API_KEY
+engine = create_engine()  # reads MARMA_* environment variables
 ```
 
 Pass explicit overrides when you need them, for example `create_engine(db_path="/var/lib/app/marma.db")`.

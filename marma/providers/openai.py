@@ -5,6 +5,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from marma.errors import MarmaError
+from marma.providers.common import ensure_dimensions
 from marma.usage import record_embedding_usage, record_llm_usage, usage_sink_active
 
 DEFAULT_EMBEDDING_DIMENSIONS = 1536
@@ -87,4 +88,6 @@ class OpenAIEmbeddingProvider:
                 prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
                 total_tokens=getattr(usage, "total_tokens", 0) or 0,
             )
-        return [list(item.embedding) for item in response.data]
+        vectors = [list(item.embedding) for item in response.data]
+        ensure_dimensions(vectors, self.dimensions)
+        return vectors

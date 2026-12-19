@@ -62,7 +62,7 @@ flowchart TD
     Errors["errors.py<br/>ConfigurationError, token limit"]
     Vectors["vectors.py<br/>cosine_similarities"]
     Settings["settings.py<br/>MarmaSettings (MARMA_*)"]
-    Providers["providers/<br/>OpenAI adapters"]
+    Providers["providers/<br/>OpenAI, LiteLLM adapters"]
     Stores["stores/<br/>SQLiteStore, InMemoryStore"]
     ORM["stores/orm.py<br/>SQLAlchemy ORM mappings"]
     Migrations["stores/migrations/<br/>Alembic revisions + runner"]
@@ -572,19 +572,19 @@ erDiagram
 
 ```mermaid
 flowchart LR
-    Env["Environment<br/>MARMA_*, OPENAI_API_KEY"] --> Settings["MarmaSettings"]
+    Env["Environment<br/>MARMA_*"] --> Settings["MarmaSettings"]
     Overrides["create_engine() arguments<br/>db_path, llm, embedder, configs"] --> Factory["create_engine()"]
     Settings --> Factory
     Settings --> MCPSettings["MarmaMCPSettings<br/>MARMA_MCP_* scope defaults"]
     Factory --> Engine["MarmaEngine"]
     Factory --> Store["SQLiteStore(db_path)"]
-    Factory --> LLM["OpenAILLMProvider<br/>or custom LLMProvider"]
-    Factory --> Emb["OpenAIEmbeddingProvider<br/>or custom EmbeddingProvider"]
+    Factory --> LLM["OpenAI/LiteLLM LLMProvider<br/>or custom LLMProvider"]
+    Factory --> Emb["OpenAI/LiteLLM EmbeddingProvider<br/>or custom EmbeddingProvider"]
     MCPSettings --> MCP["marma-mcp<br/>one fixed scope"]
     Engine --> Docs["Document pipeline<br/>document_token_limit"]
 ```
 
-Constructor arguments take precedence where accepted: `create_engine(settings=...)` supplies the base configuration, `db_path` overrides the database path, and `llm`/`embedder` replace the OpenAI providers. Missing API keys raise a `ConfigurationError` that names the variable to set. `settings.py` reads `MARMA_LLM_MODEL` (default `gpt-6-luna`), `MARMA_EMBEDDING_MODEL` (default `text-embedding-3-small`), `MARMA_EMBEDDING_DIMENSIONS` (unset; OpenAI provider defaults to 1536), `MARMA_DOCUMENT_TOKEN_LIMIT` (default 1,000,000), and `MARMA_DB_PATH` (default `data/marma.db`). The MCP server maps `MARMA_MCP_TENANT_ID` (default `default`), `MARMA_MCP_USER_ID`, `MARMA_MCP_APP_ID`, and `MARMA_MCP_NAMESPACE` (default `default`).
+Constructor arguments take precedence where accepted: `create_engine(settings=...)` supplies the base configuration, `db_path` overrides the database path, and `llm`/`embedder` replace the configured providers. Missing configuration raises a `ConfigurationError` that names the variable to set. `settings.py` reads `MARMA_PROVIDER` (default `openai`), `MARMA_API_KEY` (required for `openai` unless `MARMA_BASE_URL` is set), `MARMA_BASE_URL` (unset), `MARMA_LLM_MODEL` (default `gpt-6-luna`), `MARMA_EMBEDDING_MODEL` (default `text-embedding-3-small`), `MARMA_EMBEDDING_DIMENSIONS` (unset; the `openai` provider defaults to 1536 and `litellm` requires it), `MARMA_DOCUMENT_TOKEN_LIMIT` (default 1,000,000), and `MARMA_DB_PATH` (default `data/marma.db`). The MCP server maps `MARMA_MCP_TENANT_ID` (default `default`), `MARMA_MCP_USER_ID`, `MARMA_MCP_APP_ID`, and `MARMA_MCP_NAMESPACE` (default `default`).
 
 ## 11. Interfaces
 

@@ -39,10 +39,9 @@ embedding endpoint, so it measures model quality.
 | `live` | Yes | Calls the configured LLM and embedding endpoints |
 | `record` | Yes | Calls the live LLM once and writes cassettes |
 
-`MarmaSettings` reads `OPENAI_API_KEY`, or the split overrides
-`MARMA_LLM_API_KEY` and `MARMA_EMBEDDING_API_KEY`. Point
-`MARMA_LLM_BASE_URL` / `MARMA_EMBEDDING_BASE_URL` at a local OpenAI-compatible
-server to avoid an OpenAI key.
+`MarmaSettings` reads `MARMA_API_KEY`. Set `MARMA_PROVIDER=litellm` (with
+`MARMA_EMBEDDING_DIMENSIONS`) or point `MARMA_BASE_URL` at a local or proxied
+OpenAI-compatible server to run without an OpenAI key.
 
 ## Datasets
 
