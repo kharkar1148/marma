@@ -16,10 +16,10 @@ Before writing code, answer three questions:
 
 ```bash
 # pip, pinned to a released git tag (recommended)
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.1"
 
 # or Poetry
-poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.0"
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.1"
 
 # or from a local checkout, in editable mode
 pip install -e /path/to/marma
