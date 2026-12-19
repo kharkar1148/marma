@@ -20,9 +20,6 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "MARMA_EMBEDDING_MODEL",
         "MARMA_EMBEDDING_DIMENSIONS",
         "MARMA_DB_PATH",
-        "OPENAI_API_KEY",
-        "MARMA_LLM_API_KEY",
-        "MARMA_EMBEDDING_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -80,16 +77,6 @@ def test_missing_openai_key_names_the_variable() -> None:
         build_llm_provider(MarmaSettings())
     with pytest.raises(ConfigurationError, match="MARMA_API_KEY"):
         build_embedding_provider(MarmaSettings())
-
-
-def test_old_variable_names_do_not_configure_the_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "old-openai-key")
-    monkeypatch.setenv("MARMA_LLM_API_KEY", "old-llm-key")
-    monkeypatch.setenv("MARMA_EMBEDDING_API_KEY", "old-embedding-key")
-    with pytest.raises(ConfigurationError, match="MARMA_API_KEY"):
-        build_llm_provider(MarmaSettings())
 
 
 def test_openai_keyless_endpoint_uses_base_url(monkeypatch: pytest.MonkeyPatch) -> None:

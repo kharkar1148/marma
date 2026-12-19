@@ -28,9 +28,6 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "MARMA_BASE_URL",
         "MARMA_DB_PATH",
         "MARMA_EMBEDDING_DIMENSIONS",
-        "OPENAI_API_KEY",
-        "MARMA_LLM_API_KEY",
-        "MARMA_EMBEDDING_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
 

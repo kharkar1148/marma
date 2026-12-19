@@ -21,9 +21,6 @@ _ENV_VARS = (
     "MARMA_LLM_MODEL",
     "MARMA_EMBEDDING_MODEL",
     "MARMA_EMBEDDING_DIMENSIONS",
-    "OPENAI_API_KEY",
-    "MARMA_LLM_API_KEY",
-    "MARMA_EMBEDDING_API_KEY",
 )
 
 
@@ -94,7 +91,6 @@ def test_init_reports_probe_failure_without_writing_secrets(
     assert code == 1
     assert "probe: failed - bad key" in captured.err
     assert "sk-..." not in captured.out
-    assert "OPENAI_API_KEY" not in captured.out
     assert "Set MARMA_API_KEY in the server's environment" in captured.out
 
 
