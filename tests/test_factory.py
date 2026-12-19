@@ -23,9 +23,9 @@ TEXT = "The staging deploy failed again after the migration step ran."
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
-        "MARMA_LLM_API_KEY",
-        "MARMA_EMBEDDING_API_KEY",
-        "OPENAI_API_KEY",
+        "MARMA_API_KEY",
+        "MARMA_PROVIDER",
+        "MARMA_BASE_URL",
         "MARMA_DB_PATH",
         "MARMA_EMBEDDING_DIMENSIONS",
     ):
@@ -54,8 +54,7 @@ def fake_providers() -> tuple[FakeLLM, FakeEmbedder]:
 async def test_create_engine_returns_engine_and_creates_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("MARMA_LLM_API_KEY", "llm-key")
-    monkeypatch.setenv("MARMA_EMBEDDING_API_KEY", "emb-key")
+    monkeypatch.setenv("MARMA_API_KEY", "test-key")
     db_path = tmp_path / "marma.db"
 
     engine = create_engine(MarmaSettings(), db_path=db_path)
@@ -67,7 +66,7 @@ async def test_create_engine_returns_engine_and_creates_database(
 
 
 def test_missing_llm_key_is_reported(tmp_path: Path) -> None:
-    with pytest.raises(ConfigurationError, match="MARMA_LLM_API_KEY"):
+    with pytest.raises(ConfigurationError, match="MARMA_API_KEY"):
         create_engine(MarmaSettings(), db_path=tmp_path / "marma.db")
 
 

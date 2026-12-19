@@ -7,8 +7,7 @@ def test_memories_api_filters_and_deletes_only_in_selected_scope(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setenv("MARMA_UI_DB", str(tmp_path / "ui.db"))
-    monkeypatch.setenv("MARMA_LLM_API_KEY", "test-key")
-    monkeypatch.setenv("MARMA_EMBEDDING_API_KEY", "test-key")
+    monkeypatch.setenv("MARMA_API_KEY", "test-key")
 
     from examples.ui import server
 
@@ -59,8 +58,7 @@ def test_documents_ask_clamps_limit_to_25(tmp_path, monkeypatch) -> None:
     from unittest.mock import AsyncMock
 
     monkeypatch.setenv("MARMA_UI_DB", str(tmp_path / "ui.db"))
-    monkeypatch.setenv("MARMA_LLM_API_KEY", "test-key")
-    monkeypatch.setenv("MARMA_EMBEDDING_API_KEY", "test-key")
+    monkeypatch.setenv("MARMA_API_KEY", "test-key")
 
     from examples.ui import server
 

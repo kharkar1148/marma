@@ -29,19 +29,31 @@ pip install -e /path/to/marma
 
 ## 3. Configure
 
-Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed). For local development, `make env` creates `envs/.env` from the bundled template; fill in `OPENAI_API_KEY` and adjust the models if needed.
+Set these environment variables in your deployment (secrets manager, container env, or a `.env` file that is not committed). For local development, `make env` creates `envs/.env` from the bundled template; fill in `MARMA_API_KEY` and adjust the models if needed.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes, unless set below | Used for both LLM and embeddings |
-| `MARMA_LLM_API_KEY` | No | Overrides `OPENAI_API_KEY` for extraction, reconciliation, advice, and document compilation |
-| `MARMA_EMBEDDING_API_KEY` | No | Overrides `OPENAI_API_KEY` for embeddings |
-| `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. Must support structured outputs |
+| `MARMA_PROVIDER` | No | `openai` (default) or `litellm`. Install the LiteLLM extra with `pip install 'marma[litellm]'` |
+| `MARMA_API_KEY` | Yes for `openai` unless `MARMA_BASE_URL` is set | Used for both chat and embeddings. Optional for keyless local endpoints and for LiteLLM when provider-native keys are configured |
+| `MARMA_BASE_URL` | No | OpenAI-compatible endpoint, LiteLLM proxy, or local server |
+| `MARMA_LLM_MODEL` | No | Default `gpt-6-luna`. For `litellm`, use a provider prefix such as `ollama/llama3.1` |
 | `MARMA_EMBEDDING_MODEL` | No | Default `text-embedding-3-small` |
-| `MARMA_EMBEDDING_DIMENSIONS` | No | Defaults to 1536 for the OpenAI model. Set this when using a model that returns other dimensions |
-| `MARMA_LLM_BASE_URL`, `MARMA_EMBEDDING_BASE_URL` | No | For OpenAI-compatible providers |
+| `MARMA_EMBEDDING_DIMENSIONS` | Required for `litellm` | Defaults to 1536 for `openai`. Must match the dimensions the embedding model returns |
 | `MARMA_DOCUMENT_TOKEN_LIMIT` | No | Hard per-document token budget across LLM prompts, completions, and embedding inputs. Default `1000000` |
 | `MARMA_DB_PATH` | No | Default `data/marma.db` under the working directory. Set an absolute path in production |
+
+For a keyless local model with Ollama:
+
+```bash
+MARMA_PROVIDER=litellm
+MARMA_LLM_MODEL=ollama/llama3.1
+MARMA_EMBEDDING_MODEL=ollama/nomic-embed-text
+MARMA_EMBEDDING_DIMENSIONS=768
+```
+
+One `MARMA_PROVIDER` and one `MARMA_BASE_URL` apply to both chat and embeddings, so both
+go to the same endpoint. Separate providers for chat and embeddings are not currently
+supported.
 
 **Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
 
@@ -52,7 +64,7 @@ Create one engine when the application starts and reuse it for the life of the p
 ```python
 from marma import Scope, create_engine
 
-engine = create_engine()  # reads MARMA_* and OPENAI_API_KEY
+engine = create_engine()  # reads MARMA_* environment variables
 ```
 
 Pass explicit overrides when you need them, for example `create_engine(db_path="/var/lib/app/marma.db")`.
@@ -194,7 +206,7 @@ await engine.close()
 
 ## 12. Plan for data and privacy
 
-- **Data leaves your infrastructure.** Remembered text and events are sent to the LLM and embedding providers. Check that this is acceptable for your data, and avoid writing secrets, credentials, or personal data that you can't send to a third party.
+- **Data leaves your infrastructure.** Remembered text, events, ingested documents, and recall/advice queries are sent to the configured LLM and embedding provider. If you route through a proxy or LiteLLM, that service may forward requests to another provider. Before sending data, review the provider's data retention and processing terms, and check whether your deployment has consent, contractual, or regulatory requirements (for example around data residency, retention, or sensitive information). Avoid writing secrets, credentials, or personal data you can't send to a third party.
 - **The database is plaintext.** SQLite files are not encrypted. Use filesystem permissions and encrypted disks, and keep backups under the same controls as your other user data.
 - **Back up the database file.** Stop writes or use SQLite's backup API for a consistent copy.
 - **Deleting user data requires explicit IDs.** marma has no delete-by-scope API. List the records in the scope, then pass the IDs you own to `await engine.forget(scope, record_ids)`. Use `forget_document(scope, document_id)` to remove a document source and any memories left without active evidence. `prune` only removes old expired, superseded, and retired records, so plan explicit deletion if you need it for compliance.

@@ -3,7 +3,7 @@
 **Marma is a self-updating memory layer for AI agents.** When your app sends it conversations,
 events, or documents, Marma extracts reusable lessons and reconciles them with existing
 memories—adding, refining, superseding, or leaving them unchanged as appropriate—then recalls
-relevant lessons later. Your application chooses what to send and recall. The engine uses a `MemoryStore` protocol, with SQLite as the included backend; custom stores can be wired in by implementing the protocol. It works with OpenAI and compatible LLM and embedding providers.
+relevant lessons later. Your application chooses what to send and recall. The engine uses a `MemoryStore` protocol, with SQLite as the included backend; custom stores can be wired in by implementing the protocol. It works with OpenAI, LiteLLM, and compatible LLM and embedding providers.
 
 ## What it can be used for
 
@@ -33,7 +33,7 @@ poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.0"
 pip install -e /path/to/marma
 ```
 
-Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `OPENAI_API_KEY`.
+Requires Python 3.13+. There is nothing else to set up: SQLite ships with Python, and the database file is created on first use. The only required secret is `MARMA_API_KEY`, unless you use a keyless local endpoint.
 
 ## Try the CLI
 
@@ -44,23 +44,44 @@ marma demo   # see memory and recall in action; offline without an embedding API
 
 ## Configure
 
-`marma` reads its settings from environment variables. Only the API key is required.
+`marma` reads its settings from environment variables. `MARMA_API_KEY` is the only required secret for the default provider.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `MARMA_LLM_API_KEY` | API key for extraction and reconciliation | falls back to `OPENAI_API_KEY` |
+| `MARMA_PROVIDER` | `openai` or `litellm` | `openai` |
+| `MARMA_API_KEY` | API key for chat and embeddings. Required for `openai` unless `MARMA_BASE_URL` is set; optional for keyless endpoints | unset |
+| `MARMA_BASE_URL` | OpenAI-compatible endpoint, LiteLLM proxy, or local server | provider default |
 | `MARMA_LLM_MODEL` | Chat model | `gpt-6-luna` |
-| `MARMA_LLM_BASE_URL` | OpenAI-compatible endpoint (Ollama, Groq, OpenRouter, ...) | OpenAI |
-| `MARMA_EMBEDDING_API_KEY` | API key for embeddings | falls back to `OPENAI_API_KEY` |
 | `MARMA_EMBEDDING_MODEL` | Embedding model | `text-embedding-3-small` |
-| `MARMA_EMBEDDING_BASE_URL` | OpenAI-compatible endpoint for embeddings | OpenAI |
-| `MARMA_EMBEDDING_DIMENSIONS` | Embedding size, if the model supports choosing it | `1536` for the default OpenAI model |
+| `MARMA_EMBEDDING_DIMENSIONS` | Embedding size | `1536` for `openai`; required for `litellm` |
 | `MARMA_DOCUMENT_TOKEN_LIMIT` | Hard token budget per document source across LLM and embedding calls | `1000000` |
 | `MARMA_DB_PATH` | SQLite database file | `data/marma.db` |
 
 To create `envs/.env` from the bundled template, run `make env` and fill in
-`OPENAI_API_KEY`. Only that key is required; the models default to the values
-above, and the remaining settings are optional overrides.
+`MARMA_API_KEY`. The models and remaining settings default to the values above.
+
+### LiteLLM and keyless local models
+
+Install the optional LiteLLM support with `pip install 'marma[litellm]'`. Then set
+`MARMA_PROVIDER=litellm` and prefix the model names with the provider. For a local
+Ollama server no API key is needed, and `MARMA_EMBEDDING_DIMENSIONS` is required:
+
+```bash
+MARMA_PROVIDER=litellm
+MARMA_LLM_MODEL=ollama/llama3.1
+MARMA_EMBEDDING_MODEL=ollama/nomic-embed-text
+MARMA_EMBEDDING_DIMENSIONS=768
+```
+
+LiteLLM also reads provider-native keys such as `ANTHROPIC_API_KEY` when
+`MARMA_API_KEY` is unset. To route through a LiteLLM proxy, set `MARMA_BASE_URL` to the
+proxy URL (with `MARMA_PROVIDER=litellm` or `openai`). One `MARMA_PROVIDER` and one
+`MARMA_BASE_URL` apply to both chat and embeddings; separate providers for the two roles
+are not currently supported.
+
+`marma init` includes these non-secret provider settings in the MCP config it prints, so
+the MCP process uses the same provider, endpoint, models, and embedding dimensions you
+configured. Re-run `marma init` after changing them.
 
 The database records the embedding model and dimensions when it is created. Opening it later with different values raises a `ConfigurationError`, so vectors from different models never mix. Use a new database path when you change embedding models.
 
@@ -125,11 +146,12 @@ print(format_recall(hits))  # includes <source ...> citations with quote/section
 For large uploads, use `schedule_document(...)` and poll the document status. See the
 [adoption guide](docs/adopting-marma.md) for background processing, token budgets, and stats.
 The local demo console (`make run-ui`) also has a Documents tab for uploading and querying
-sources.
+sources. It is a development and example tool with no authentication; do not run it in
+production or expose it to untrusted networks.
 
 ## Using marma in your app
 
-Create the engine once per process, and set `OPENAI_API_KEY` in the environment before the app starts.
+Create the engine once per process, and set `MARMA_API_KEY` in the environment before the app starts (not needed for keyless endpoints).
 
 ### Async app (FastAPI, Starlette, aiohttp)
 
@@ -139,7 +161,7 @@ Await the engine methods directly in your handlers:
 # memory.py
 from marma import create_engine
 
-engine = create_engine()  # reads OPENAI_API_KEY and MARMA_* from the environment
+engine = create_engine()  # reads MARMA_* from the environment
 ```
 
 ```python
@@ -310,7 +332,8 @@ make check               # ruff, mypy, and pytest
 ```
 
 Run individual tools with `make lint`, `make typecheck`, or `make test`. Start
-the demo UI with `make run-ui`.
+the demo UI with `make run-ui`. The `examples/ui` console is a local demo only, with no
+authentication; do not use it in production or expose it to a network.
 
 ### Releases
 
@@ -353,9 +376,13 @@ Schema migrations live in `marma/stores/migrations/versions/` and are applied au
 
 ## Data, license, and disclaimer
 
-Text you submit is sent to the configured LLM and embedding providers. The SQLite database
-is not encrypted. Review your providers' data terms and protect the database accordingly;
-see the [adoption guide](docs/adopting-marma.md) for more on privacy and operations.
+Text you submit—memories, events, document contents, and recall or advice queries—is sent
+to the configured LLM and embedding provider. A proxy or LiteLLM routing service may
+forward it to another provider. Review that provider's data retention and processing
+terms, and assess any consent, contractual, or regulatory requirements (such as data
+residency or retention) before sending sensitive or regulated information. The SQLite
+database is not encrypted. See the [adoption guide](docs/adopting-marma.md) for more on
+privacy and operations.
 
 Distributed under the MIT License; see [`LICENSE`](LICENSE).
 

@@ -14,10 +14,12 @@ from marma.stores.sqlite import SQLiteStore
 from tests.fakes import FakeLLM
 
 _ENV_VARS = (
-    "MARMA_LLM_API_KEY",
-    "MARMA_EMBEDDING_API_KEY",
-    "OPENAI_API_KEY",
+    "MARMA_API_KEY",
+    "MARMA_PROVIDER",
+    "MARMA_BASE_URL",
     "MARMA_DB_PATH",
+    "MARMA_LLM_MODEL",
+    "MARMA_EMBEDDING_MODEL",
     "MARMA_EMBEDDING_DIMENSIONS",
 )
 
@@ -29,9 +31,17 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_init_creates_database_and_prints_host_config(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db_path = tmp_path / "memory.db"
+    monkeypatch.setenv("MARMA_API_KEY", "test-key")
+
+    async def fake_probe(llm: object, embedder: object) -> None:
+        return None
+
+    monkeypatch.setattr("marma.cli._probe", fake_probe)
 
     code = main(["init", "--db", str(db_path), "--tenant", "alice", "--app", "opencode"])
 
@@ -41,6 +51,93 @@ def test_init_creates_database_and_prints_host_config(
     assert "MARMA_DB_PATH" in out
     assert "marma-mcp" in out
     assert "alice" in out
+    assert "probe: ok" in out
+    assert "{env:MARMA_API_KEY}" in out
+    assert "test-key" not in out
+
+
+def test_init_requires_api_key_for_openai(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(["init", "--db", str(tmp_path / "memory.db")])
+    assert code == 2
+    assert "MARMA_API_KEY" in capsys.readouterr().err
+
+
+def test_init_litellm_requires_embedding_dimensions(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MARMA_PROVIDER", "litellm")
+    code = main(["init", "--db", str(tmp_path / "memory.db")])
+    assert code == 2
+    assert "MARMA_EMBEDDING_DIMENSIONS" in capsys.readouterr().err
+
+
+def test_init_reports_probe_failure_without_writing_secrets(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MARMA_API_KEY", "test-key")
+
+    async def failing_probe(llm: object, embedder: object) -> str:
+        return "bad key"
+
+    monkeypatch.setattr("marma.cli._probe", failing_probe)
+    code = main(["init", "--db", str(tmp_path / "memory.db"), "--host", "claude"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "probe: failed - bad key" in captured.err
+    assert "sk-..." not in captured.out
+    assert "Set MARMA_API_KEY in the server's environment" in captured.out
+
+
+def test_init_preserves_provider_settings_in_host_config(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MARMA_PROVIDER", "litellm")
+    monkeypatch.setenv("MARMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setenv("MARMA_LLM_MODEL", "ollama/llama3.1")
+    monkeypatch.setenv("MARMA_EMBEDDING_MODEL", "ollama/nomic-embed-text")
+    monkeypatch.setenv("MARMA_EMBEDDING_DIMENSIONS", "768")
+
+    async def fake_probe(llm: object, embedder: object) -> None:
+        return None
+
+    monkeypatch.setattr("marma.cli._probe", fake_probe)
+    code = main(
+        [
+            "init",
+            "--db",
+            str(tmp_path / "litellm.db"),
+            "--tenant",
+            "alice",
+            "--host",
+            "opencode",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert '"MARMA_PROVIDER": "litellm"' in out
+    assert '"MARMA_BASE_URL": "http://localhost:11434"' in out
+    assert '"MARMA_LLM_MODEL": "ollama/llama3.1"' in out
+    assert '"MARMA_EMBEDDING_MODEL": "ollama/nomic-embed-text"' in out
+    assert '"MARMA_EMBEDDING_DIMENSIONS": "768"' in out
+    assert "{env:MARMA_API_KEY}" not in out
+
+
+def test_demo_falls_back_to_offline_without_configuration(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = main(["demo", "--db", str(tmp_path / "demo.db")])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "offline bag-of-words" in out
+    assert "using offline embedder" in out
 
 
 def test_demo_seeds_and_recalls_offline(

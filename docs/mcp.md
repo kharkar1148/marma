@@ -24,9 +24,10 @@ This installs the `marma-mcp` entry point. You can also run the module directly 
 
 ## Configure
 
-The server reads the same settings as the library (`OPENAI_API_KEY`, `MARMA_DB_PATH`,
-`MARMA_LLM_*`, `MARMA_EMBEDDING_*`, `MARMA_DOCUMENT_TOKEN_LIMIT`) plus these scope
-defaults:
+The server reads the same settings as the library (`MARMA_PROVIDER`, `MARMA_API_KEY`,
+`MARMA_BASE_URL`, `MARMA_LLM_MODEL`, `MARMA_EMBEDDING_MODEL`,
+`MARMA_EMBEDDING_DIMENSIONS`, `MARMA_DOCUMENT_TOKEN_LIMIT`, `MARMA_DB_PATH`) plus these
+scope defaults:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -38,6 +39,13 @@ defaults:
 `MARMA_DB_PATH` defaults to `data/marma.db` under the server's working directory. Use an
 absolute path in host configs, because the host may launch the server from a different
 working directory.
+
+The MCP config printed by `marma init` includes the non-secret provider settings
+(`MARMA_PROVIDER`, `MARMA_BASE_URL`, model names, and embedding dimensions) as well as the
+scope, so the server uses the same provider and models you configured. Memory text,
+queries, and ingested document content are sent to that provider; see the
+[README's data notice](../README.md#data-license-and-disclaimer) before ingesting
+sensitive or regulated material.
 
 ## Tools
 
@@ -81,7 +89,7 @@ Add the server under `mcp.servers` in `opencode.jsonc`, or use `opencode mcp add
         "type": "local",
         "command": ["marma-mcp"],
         "environment": {
-          "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
+          "MARMA_API_KEY": "{env:MARMA_API_KEY}",
           "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
           "MARMA_MCP_TENANT_ID": "you",
           "MARMA_MCP_APP_ID": "opencode"
@@ -111,7 +119,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS 
       "command": "/path/to/venv/bin/python",
       "args": ["-m", "marma.mcp"],
       "env": {
-        "OPENAI_API_KEY": "sk-...",
+        "MARMA_API_KEY": "your-marma-api-key",
         "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
         "MARMA_MCP_TENANT_ID": "you",
         "MARMA_MCP_APP_ID": "claude"
@@ -131,7 +139,7 @@ Add `.cursor/mcp.json` in the project or the global Cursor MCP config:
     "marma": {
       "command": "marma-mcp",
       "env": {
-        "OPENAI_API_KEY": "sk-...",
+        "MARMA_API_KEY": "your-marma-api-key",
         "MARMA_DB_PATH": "/Users/you/.local/share/marma/memory.db",
         "MARMA_MCP_TENANT_ID": "you",
         "MARMA_MCP_APP_ID": "cursor"
@@ -148,8 +156,7 @@ Add `.cursor/mcp.json` in the project or the global Cursor MCP config:
 - A server process holds the database open for its lifetime. Point all agents that should
   share memories at the same absolute `MARMA_DB_PATH` with the same scope; use separate
   paths or scopes for isolation.
-- If the API key is missing, the server exits at startup with a configuration error
-  instead of failing on the first tool call.
+- If required configuration is missing (for example `MARMA_API_KEY` with the `openai` provider and no `MARMA_BASE_URL`), the server exits at startup with a configuration error instead of failing on the first tool call. Keyless endpoints can omit the key.
 
 ## Development
 

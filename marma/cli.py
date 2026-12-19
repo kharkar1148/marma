@@ -25,8 +25,8 @@ from marma.errors import ConfigurationError, MarmaError
 from marma.factory import create_engine
 from marma.formatting import format_recall
 from marma.models import DocumentKind, DocumentProcessingStats, Scope
-from marma.protocols import EmbeddingProvider
-from marma.providers import build_embedding_provider
+from marma.protocols import EmbeddingProvider, LLMProvider
+from marma.providers import build_embedding_provider, build_llm_provider
 from marma.providers.openai import DEFAULT_EMBEDDING_DIMENSIONS
 from marma.settings import MarmaSettings
 from marma.stores.sqlite import SQLiteStore
@@ -104,12 +104,19 @@ def _add_scope_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--namespace", default="default", help="namespace (default: default)")
 
 
-def _server_env(db: Path, scope: Scope, api_key: str) -> dict[str, str]:
+def _server_env(db: Path, scope: Scope, settings: MarmaSettings) -> dict[str, str]:
     env = {
-        "OPENAI_API_KEY": api_key,
         "MARMA_DB_PATH": str(db),
+        "MARMA_PROVIDER": settings.provider,
+        "MARMA_LLM_MODEL": settings.llm_model,
+        "MARMA_EMBEDDING_MODEL": settings.embedding_model,
+        "MARMA_DOCUMENT_TOKEN_LIMIT": str(settings.document_token_limit),
         "MARMA_MCP_TENANT_ID": scope.tenant_id,
     }
+    if settings.base_url is not None:
+        env["MARMA_BASE_URL"] = settings.base_url
+    if settings.embedding_dimensions is not None:
+        env["MARMA_EMBEDDING_DIMENSIONS"] = str(settings.embedding_dimensions)
     if scope.user_id is not None:
         env["MARMA_MCP_USER_ID"] = scope.user_id
     if scope.app_id is not None:
@@ -119,16 +126,19 @@ def _server_env(db: Path, scope: Scope, api_key: str) -> dict[str, str]:
     return env
 
 
-def _host_config(host: str, db: Path, scope: Scope) -> str:
+def _host_config(host: str, db: Path, scope: Scope, settings: MarmaSettings) -> str:
     payload: dict[str, object]
+    env = _server_env(db, scope, settings)
     if host == "opencode":
+        if settings.api_key is not None:
+            env = {"MARMA_API_KEY": "{env:MARMA_API_KEY}", **env}
         payload = {
             "mcp": {
                 "servers": {
                     "marma": {
                         "type": "local",
                         "command": ["marma-mcp"],
-                        "environment": _server_env(db, scope, "{env:OPENAI_API_KEY}"),
+                        "environment": env,
                     }
                 }
             }
@@ -138,7 +148,7 @@ def _host_config(host: str, db: Path, scope: Scope) -> str:
             "mcpServers": {
                 "marma": {
                     "command": "marma-mcp",
-                    "env": _server_env(db, scope, "sk-..."),
+                    "env": env,
                 }
             }
         }
@@ -152,12 +162,41 @@ def _reset_sqlite(db: Path) -> None:
             path.unlink()
 
 
+class _ProbeResult(BaseModel):
+    ok: bool
+
+
+async def _probe(llm: LLMProvider, embedder: EmbeddingProvider) -> str | None:
+    """Run one embedding and one short structured completion."""
+    try:
+        await embedder.embed(["ping"])
+        await llm.extract(
+            messages=[
+                {"role": "system", "content": "Reply with ok=true."},
+                {"role": "user", "content": "ping"},
+            ],
+            response_model=_ProbeResult,
+            max_completion_tokens=64,
+        )
+    except Exception as exc:
+        return str(exc) or type(exc).__name__
+    return None
+
+
 async def cmd_init(args: argparse.Namespace) -> int:
     settings = MarmaSettings()
-    db = _resolve_db(args.db)
-    dimensions = settings.embedding_dimensions or DEFAULT_EMBEDDING_DIMENSIONS
     try:
-        store = SQLiteStore(db, embedding_model=settings.embedding_model, dimensions=dimensions)
+        embedder = build_embedding_provider(settings)
+        llm = build_llm_provider(settings)
+    except ConfigurationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    db = _resolve_db(args.db)
+    dimensions = embedder.dimensions
+    try:
+        store = SQLiteStore(
+            db, embedding_model=settings.embedding_model, dimensions=dimensions
+        )
     except ConfigurationError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -165,38 +204,61 @@ async def cmd_init(args: argparse.Namespace) -> int:
 
     scope = _scope_from_args(args)
     print(f"Created memory database at {db}")
+    print(f"  provider        : {settings.provider}")
     print(f"  embedding model : {settings.embedding_model} ({dimensions} dims)")
     print(
         f"  scope           : tenant={scope.tenant_id!r} "
         f"app={scope.app_id!r} namespace={scope.namespace!r}"
     )
-    if settings.llm_api_key is None and settings.embedding_api_key is None:
-        print(
-            "\n! No API key found. Set OPENAI_API_KEY (or MARMA_LLM_API_KEY and "
-            "MARMA_EMBEDDING_API_KEY) before agents use memory."
-        )
+    if settings.api_key is None:
+        if settings.provider == "openai":
+            print("\nAPI key: not set (using MARMA_BASE_URL without authentication)")
+        else:
+            print("\nAPI key: not set (LiteLLM will use provider environment variables)")
     else:
         print("\nAPI key: detected")
+
+    print("\nChecking provider connectivity...")
+    probe_error = await _probe(llm, embedder)
+    if probe_error is None:
+        print("probe: ok")
+    else:
+        print(f"probe: failed - {probe_error}", file=sys.stderr, flush=True)
+
     print(f"\nAdd this to your {args.host} MCP config:\n")
-    print(_host_config(args.host, db, scope))
+    print(_host_config(args.host, db, scope, settings))
+    if args.host != "opencode":
+        if settings.api_key is not None:
+            print(
+                "\nSet MARMA_API_KEY in the server's environment (or add it to the "
+                '`env` block) before starting the host.'
+            )
+        else:
+            print("\nNo API key is required for this keyless configuration.")
     print("\nNext: run `marma demo` to see recall in action.")
-    return 0
+    return 0 if probe_error is None else 1
 
 
 async def cmd_demo(args: argparse.Namespace) -> int:
     settings = MarmaSettings()
-    offline = args.offline or settings.embedding_api_key is None
-    db = _demo_db_path(args.db, offline)
-    if not args.db:
-        _reset_sqlite(db)
-
+    offline = args.offline
+    offline_reason: str | None = None
     embedder: EmbeddingProvider
     if offline:
         embedder = HashingEmbedder()
         model = f"hash-{embedder.dimensions}"
     else:
-        embedder = build_embedding_provider(settings)
-        model = settings.embedding_model
+        try:
+            embedder = build_embedding_provider(settings)
+            model = settings.embedding_model
+        except ConfigurationError as exc:
+            offline = True
+            offline_reason = str(exc)
+            embedder = HashingEmbedder()
+            model = f"hash-{embedder.dimensions}"
+    db = _demo_db_path(args.db, offline)
+    if not args.db:
+        _reset_sqlite(db)
 
     store = SQLiteStore(db, embedding_model=model, dimensions=embedder.dimensions)
     engine = MarmaEngine(store=store, llm=_UnusedLLM(), embedder=embedder)
@@ -204,6 +266,8 @@ async def cmd_demo(args: argparse.Namespace) -> int:
     mode = "offline bag-of-words" if offline else f"live ({model})"
     try:
         print(f"marma demo - {mode}\n  database: {db}\n")
+        if offline_reason is not None:
+            print(f"  using offline embedder: {offline_reason}\n")
         before = await engine.recall(scope, DEMO_QUERIES[0], limit=3)
         print(f'Before seeding, recall({DEMO_QUERIES[0]!r}):')
         print(format_recall(before, style="markdown") if before else "  (no matches)\n")

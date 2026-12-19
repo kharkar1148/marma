@@ -18,7 +18,7 @@ env:
 		echo "envs/.env already exists; leaving it untouched."; \
 	else \
 		cp envs/.env.example envs/.env; \
-		echo "Created envs/.env. Add your OPENAI_API_KEY to it."; \
+		echo "Created envs/.env. Add your MARMA_API_KEY to it (or configure a keyless endpoint)."; \
 	fi
 
 test:
