@@ -7,15 +7,14 @@ relevant lessons later. Your application chooses what to send and recall. The en
 
 ## What it can be used for
 
-Marma is a building block, not a ready-made assistant. Possible experiments include:
+Marma is a building block, not a ready-made assistant. An application can use it to learn
+from completed work, retrieve relevant lessons when a new situation comes up, or extract
+cited procedures from policies and runbooks. The application decides what to send to Marma
+and when to use the recalled lessons.
 
-- keeping personal preferences or recurring routines available to an assistant;
-- turning resolved support cases into reusable lessons;
-- capturing project or operations practices from events and notes;
-- extracting cited procedures from policies and runbooks.
-
-These are starting points for experimenting with Marma. You choose what it learns from and
-when to bring those lessons back into your application.
+See [suggested use cases](docs/use-cases.md) for patterns, boundaries, and runnable examples.
+The examples include [event-triggered advice](examples/event_triggered_advice.py) and
+[learning from a completed outcome](examples/learn_from_outcome.py).
 
 If you want to click around before writing code, there is a local demo UI: set up the
 project as described in [Install](#install), configure `MARMA_API_KEY` (or a keyless
