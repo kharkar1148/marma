@@ -29,10 +29,10 @@ release tag:
 
 ```bash
 # pip, pinned to a released git tag (recommended)
-pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
+pip install "marma @ git+https://github.com/kharkar1148/marma.git@v0.1.1"
 
 # or Poetry, in your application's project
-poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.0"
+poetry add "git+https://github.com/kharkar1148/marma.git@v0.1.1"
 
 # or from a local checkout, in editable mode
 pip install -e /path/to/marma
@@ -269,7 +269,7 @@ agents in OpenCode, Claude Desktop, Cursor, and other MCP hosts can use memory a
 Install the `mcp` extra and run `marma-mcp` (or `python -m marma.mcp`):
 
 ```bash
-pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.1.0"
+pip install "marma[mcp] @ git+https://github.com/kharkar1148/marma.git@v0.1.1"
 ```
 
 Configure the host with an absolute `MARMA_DB_PATH` and a memory scope. The server provides
