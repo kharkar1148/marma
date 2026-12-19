@@ -44,7 +44,7 @@ marma demo   # see memory and recall in action; offline without an embedding API
 
 ## Configure
 
-`marma` reads its settings from environment variables. Only the API key is required.
+`marma` reads its settings from environment variables. `MARMA_API_KEY` is the only required secret for the default provider.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -146,7 +146,8 @@ print(format_recall(hits))  # includes <source ...> citations with quote/section
 For large uploads, use `schedule_document(...)` and poll the document status. See the
 [adoption guide](docs/adopting-marma.md) for background processing, token budgets, and stats.
 The local demo console (`make run-ui`) also has a Documents tab for uploading and querying
-sources.
+sources. It is a development and example tool with no authentication; do not run it in
+production or expose it to untrusted networks.
 
 ## Using marma in your app
 
@@ -331,7 +332,8 @@ make check               # ruff, mypy, and pytest
 ```
 
 Run individual tools with `make lint`, `make typecheck`, or `make test`. Start
-the demo UI with `make run-ui`.
+the demo UI with `make run-ui`. The `examples/ui` console is a local demo only, with no
+authentication; do not use it in production or expose it to a network.
 
 ### Releases
 
