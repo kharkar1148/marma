@@ -1,5 +1,9 @@
 """Local test console for marma: a JSON API plus the static frontend in ./frontend.
 
+This is a local development and demo tool only. It has no authentication and serves the
+local SQLite database directly; do not run it in production or expose it to untrusted
+networks.
+
 Run from the repo root:
 
     poetry run python examples/ui/server.py
@@ -53,6 +57,8 @@ _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True).start()
 
 app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="/static")
+# Identifies this server process so the demo banner expands once per server start.
+SERVER_START_ID = secrets.token_urlsafe(8)
 app.secret_key = secrets.token_bytes(32)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
@@ -217,6 +223,7 @@ def config() -> Any:
             "llm_model": settings.llm_model,
             "embedding_model": settings.embedding_model,
             "csrf_token": csrf_token,
+            "start_id": SERVER_START_ID,
         }
     )
 
@@ -441,5 +448,8 @@ if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger(__name__).warning(
+        "marma demo UI is for local development only; do not run it in production."
     )
     app.run(host="127.0.0.1", port=5001, debug=False)

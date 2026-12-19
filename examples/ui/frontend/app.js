@@ -1469,10 +1469,54 @@ function setupForms() {
   }
 }
 
+const DEMO_BANNER_STORAGE_KEY = "marma.demoBannerCollapsedStart";
+
+function setDemoBannerCollapsed(collapsed) {
+  const banner = $("#demo-banner");
+  const toggle = $("#demo-banner-toggle");
+  const body = $("#demo-banner-body");
+  const icon = $("#demo-banner-icon");
+  if (!banner || !toggle || !body) return;
+  banner.dataset.collapsed = collapsed ? "true" : "false";
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "Show demo notice" : "Collapse demo notice";
+  toggle.setAttribute("aria-label", label);
+  toggle.setAttribute("title", label);
+  body.hidden = collapsed;
+  if (icon) icon.textContent = collapsed ? "!" : "×";
+}
+
+function setupDemoBanner(config) {
+  const banner = $("#demo-banner");
+  const toggle = $("#demo-banner-toggle");
+  if (!banner || !toggle) return;
+  const startId = String(config.start_id || "");
+  let seenThisStart = false;
+  try {
+    seenThisStart = Boolean(startId) && localStorage.getItem(DEMO_BANNER_STORAGE_KEY) === startId;
+  } catch (_) {
+    seenThisStart = false;
+  }
+  banner.hidden = false;
+  // Expand once when the server starts; later page loads during the same run start collapsed.
+  setDemoBannerCollapsed(seenThisStart);
+  if (!seenThisStart && startId) {
+    try {
+      localStorage.setItem(DEMO_BANNER_STORAGE_KEY, startId);
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+  toggle.addEventListener("click", () => {
+    setDemoBannerCollapsed(banner.dataset.collapsed !== "true");
+  });
+}
+
 async function loadConfig() {
   const target = $("#config");
   try {
     const config = await getApiConfig();
+    setupDemoBanner(config);
     target.replaceChildren(
       el("span", { class: "status-dot online", "aria-hidden": "true" }),
       el("span", { class: "config-item", title: config.db_path, text: shortPath(config.db_path) }),
