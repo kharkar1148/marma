@@ -75,7 +75,13 @@ MARMA_EMBEDDING_DIMENSIONS=768
 
 LiteLLM also reads provider-native keys such as `ANTHROPIC_API_KEY` when
 `MARMA_API_KEY` is unset. To route through a LiteLLM proxy, set `MARMA_BASE_URL` to the
-proxy URL (with `MARMA_PROVIDER=litellm` or `openai`).
+proxy URL (with `MARMA_PROVIDER=litellm` or `openai`). One `MARMA_PROVIDER` and one
+`MARMA_BASE_URL` apply to both chat and embeddings; separate providers for the two roles
+are not currently supported.
+
+`marma init` includes these non-secret provider settings in the MCP config it prints, so
+the MCP process uses the same provider, endpoint, models, and embedding dimensions you
+configured. Re-run `marma init` after changing them.
 
 The database records the embedding model and dimensions when it is created. Opening it later with different values raises a `ConfigurationError`, so vectors from different models never mix. Use a new database path when you change embedding models.
 
@@ -368,9 +374,13 @@ Schema migrations live in `marma/stores/migrations/versions/` and are applied au
 
 ## Data, license, and disclaimer
 
-Text you submit is sent to the configured LLM and embedding providers. The SQLite database
-is not encrypted. Review your providers' data terms and protect the database accordingly;
-see the [adoption guide](docs/adopting-marma.md) for more on privacy and operations.
+Text you submit—memories, events, document contents, and recall or advice queries—is sent
+to the configured LLM and embedding provider. A proxy or LiteLLM routing service may
+forward it to another provider. Review that provider's data retention and processing
+terms, and assess any consent, contractual, or regulatory requirements (such as data
+residency or retention) before sending sensitive or regulated information. The SQLite
+database is not encrypted. See the [adoption guide](docs/adopting-marma.md) for more on
+privacy and operations.
 
 Distributed under the MIT License; see [`LICENSE`](LICENSE).
 

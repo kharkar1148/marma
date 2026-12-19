@@ -104,11 +104,19 @@ def _add_scope_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--namespace", default="default", help="namespace (default: default)")
 
 
-def _server_env(db: Path, scope: Scope) -> dict[str, str]:
+def _server_env(db: Path, scope: Scope, settings: MarmaSettings) -> dict[str, str]:
     env = {
         "MARMA_DB_PATH": str(db),
+        "MARMA_PROVIDER": settings.provider,
+        "MARMA_LLM_MODEL": settings.llm_model,
+        "MARMA_EMBEDDING_MODEL": settings.embedding_model,
+        "MARMA_DOCUMENT_TOKEN_LIMIT": str(settings.document_token_limit),
         "MARMA_MCP_TENANT_ID": scope.tenant_id,
     }
+    if settings.base_url is not None:
+        env["MARMA_BASE_URL"] = settings.base_url
+    if settings.embedding_dimensions is not None:
+        env["MARMA_EMBEDDING_DIMENSIONS"] = str(settings.embedding_dimensions)
     if scope.user_id is not None:
         env["MARMA_MCP_USER_ID"] = scope.user_id
     if scope.app_id is not None:
@@ -118,10 +126,12 @@ def _server_env(db: Path, scope: Scope) -> dict[str, str]:
     return env
 
 
-def _host_config(host: str, db: Path, scope: Scope) -> str:
+def _host_config(host: str, db: Path, scope: Scope, settings: MarmaSettings) -> str:
     payload: dict[str, object]
+    env = _server_env(db, scope, settings)
     if host == "opencode":
-        env = {"MARMA_API_KEY": "{env:MARMA_API_KEY}", **_server_env(db, scope)}
+        if settings.api_key is not None:
+            env = {"MARMA_API_KEY": "{env:MARMA_API_KEY}", **env}
         payload = {
             "mcp": {
                 "servers": {
@@ -138,7 +148,7 @@ def _host_config(host: str, db: Path, scope: Scope) -> str:
             "mcpServers": {
                 "marma": {
                     "command": "marma-mcp",
-                    "env": _server_env(db, scope),
+                    "env": env,
                 }
             }
         }
@@ -216,12 +226,15 @@ async def cmd_init(args: argparse.Namespace) -> int:
         print(f"probe: failed - {probe_error}", file=sys.stderr, flush=True)
 
     print(f"\nAdd this to your {args.host} MCP config:\n")
-    print(_host_config(args.host, db, scope))
+    print(_host_config(args.host, db, scope, settings))
     if args.host != "opencode":
-        print(
-            "\nSet MARMA_API_KEY in the server's environment (or add it to the "
-            '`env` block) before starting the host.'
-        )
+        if settings.api_key is not None:
+            print(
+                "\nSet MARMA_API_KEY in the server's environment (or add it to the "
+                '`env` block) before starting the host.'
+            )
+        else:
+            print("\nNo API key is required for this keyless configuration.")
     print("\nNext: run `marma demo` to see recall in action.")
     return 0 if probe_error is None else 1
 

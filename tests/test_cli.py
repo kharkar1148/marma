@@ -95,6 +95,43 @@ def test_init_reports_probe_failure_without_writing_secrets(
     assert "probe: failed - bad key" in captured.err
     assert "sk-..." not in captured.out
     assert "OPENAI_API_KEY" not in captured.out
+    assert "Set MARMA_API_KEY in the server's environment" in captured.out
+
+
+def test_init_preserves_provider_settings_in_host_config(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MARMA_PROVIDER", "litellm")
+    monkeypatch.setenv("MARMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.setenv("MARMA_LLM_MODEL", "ollama/llama3.1")
+    monkeypatch.setenv("MARMA_EMBEDDING_MODEL", "ollama/nomic-embed-text")
+    monkeypatch.setenv("MARMA_EMBEDDING_DIMENSIONS", "768")
+
+    async def fake_probe(llm: object, embedder: object) -> None:
+        return None
+
+    monkeypatch.setattr("marma.cli._probe", fake_probe)
+    code = main(
+        [
+            "init",
+            "--db",
+            str(tmp_path / "litellm.db"),
+            "--tenant",
+            "alice",
+            "--host",
+            "opencode",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert '"MARMA_PROVIDER": "litellm"' in out
+    assert '"MARMA_BASE_URL": "http://localhost:11434"' in out
+    assert '"MARMA_LLM_MODEL": "ollama/llama3.1"' in out
+    assert '"MARMA_EMBEDDING_MODEL": "ollama/nomic-embed-text"' in out
+    assert '"MARMA_EMBEDDING_DIMENSIONS": "768"' in out
+    assert "{env:MARMA_API_KEY}" not in out
 
 
 def test_demo_falls_back_to_offline_without_configuration(

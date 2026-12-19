@@ -51,10 +51,9 @@ MARMA_EMBEDDING_MODEL=ollama/nomic-embed-text
 MARMA_EMBEDDING_DIMENSIONS=768
 ```
 
-**Migrating from earlier releases:** `OPENAI_API_KEY`, `MARMA_LLM_API_KEY`, and
-`MARMA_EMBEDDING_API_KEY` are no longer read. Rename your key to `MARMA_API_KEY`, merge
-the old `MARMA_LLM_BASE_URL` / `MARMA_EMBEDDING_BASE_URL` values into `MARMA_BASE_URL`,
-and select a backend with `MARMA_PROVIDER`.
+One `MARMA_PROVIDER` and one `MARMA_BASE_URL` apply to both chat and embeddings, so both
+go to the same endpoint. Separate providers for chat and embeddings are not currently
+supported.
 
 **Lock the embedding model early.** The database records the embedding model and dimensions when it is first created. Opening it later with a different model fails with a `ConfigurationError`. To change models, create a new database and re-ingest, or keep the old database until you have migrated.
 
@@ -207,7 +206,7 @@ await engine.close()
 
 ## 12. Plan for data and privacy
 
-- **Data leaves your infrastructure.** Remembered text and events are sent to the LLM and embedding providers. Check that this is acceptable for your data, and avoid writing secrets, credentials, or personal data that you can't send to a third party.
+- **Data leaves your infrastructure.** Remembered text, events, ingested documents, and recall/advice queries are sent to the configured LLM and embedding provider. If you route through a proxy or LiteLLM, that service may forward requests to another provider. Before sending data, review the provider's data retention and processing terms, and check whether your deployment has consent, contractual, or regulatory requirements (for example around data residency, retention, or sensitive information). Avoid writing secrets, credentials, or personal data you can't send to a third party.
 - **The database is plaintext.** SQLite files are not encrypted. Use filesystem permissions and encrypted disks, and keep backups under the same controls as your other user data.
 - **Back up the database file.** Stop writes or use SQLite's backup API for a consistent copy.
 - **Deleting user data requires explicit IDs.** marma has no delete-by-scope API. List the records in the scope, then pass the IDs you own to `await engine.forget(scope, record_ids)`. Use `forget_document(scope, document_id)` to remove a document source and any memories left without active evidence. `prune` only removes old expired, superseded, and retired records, so plan explicit deletion if you need it for compliance.

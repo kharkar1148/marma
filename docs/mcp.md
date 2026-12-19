@@ -40,6 +40,13 @@ scope defaults:
 absolute path in host configs, because the host may launch the server from a different
 working directory.
 
+The MCP config printed by `marma init` includes the non-secret provider settings
+(`MARMA_PROVIDER`, `MARMA_BASE_URL`, model names, and embedding dimensions) as well as the
+scope, so the server uses the same provider and models you configured. Memory text,
+queries, and ingested document content are sent to that provider; see the
+[README's data notice](../README.md#data-license-and-disclaimer) before ingesting
+sensitive or regulated material.
+
 ## Tools
 
 | Tool | What it does |
