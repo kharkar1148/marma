@@ -132,10 +132,17 @@ scheduled = await engine.schedule_document(scope, title="Refund Policy", text=po
 
 Use `schedule_document` for large uploads or request handlers. It returns `status="scheduled"`; poll `get_document()` or `list_documents()` until the document status is `ready` or `failed`. The process must stay alive while background work runs, and `engine.close()` waits for scheduled work to finish. On startup, call `resume_pending_documents()` to resume `pending` sources left by a previous process; interrupted `processing` sources are marked `failed` and can be re-uploaded.
 
-Document processing has a hard per-source token budget (`MARMA_DOCUMENT_TOKEN_LIMIT`, default 1,000,000) covering extraction prompts, completions, and embedding inputs. Each source records processing stats: chunks, procedures, LLM/embedding calls, tokens, and duration. Uploads accept `.md`/`.markdown`/`.txt` text only today (no PDF or OCR). The CLI can ingest files and folders:
+Document processing uses a per-source token budget (`MARMA_DOCUMENT_TOKEN_LIMIT`, default 1,000,000) for extraction, embeddings, and reconciliation. Each source records chunks, procedures, provider calls, token usage, and duration.
+
+The CLI and demo UI accept `.md`, `.markdown`, `.txt`, and `.pdf`. In Python, pass `pdf=pdf_bytes` in place of `text` to either document method. PDF text is extracted locally, and source chunks retain their original page numbers. Pages without embedded text are skipped. Image-only PDFs require OCR before upload, and encrypted PDFs require an unencrypted copy.
+
+Marma rejects PDFs larger than 10 MiB, longer than 50 pages, or containing more than 100,000 extracted characters. Before storing a PDF source or making a provider call, Marma sums the estimated extraction prompts and reserves up to 8,192 completion tokens per chunk. If the total exceeds `MARMA_DOCUMENT_TOKEN_LIMIT`, the upload is rejected. This is a conservative extraction estimate. During processing, the same budget also covers embedding and reconciliation calls, whose inputs depend on the extracted procedures. Export only the relevant pages to keep usage down. The budget applies separately to each file in a folder.
+
+The CLI can ingest files and folders.
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
+marma docs add handbook.pdf --kind policy
 marma docs list
 marma docs show <document_id>
 marma docs remove <document_id>

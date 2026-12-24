@@ -11,7 +11,7 @@ from marma.engine import MarmaEngine
 from marma.providers.openai import DEFAULT_EMBEDDING_DIMENSIONS
 from marma.settings import MarmaSettings
 from marma.stores.sqlite import SQLiteStore
-from tests.fakes import FakeLLM
+from tests.fakes import FakeLLM, make_pdf
 
 _ENV_VARS = (
     "MARMA_API_KEY",
@@ -154,28 +154,31 @@ def test_demo_seeds_and_recalls_offline(
     assert "migrations" in out
 
 
+@pytest.mark.parametrize("suffix", [".md", ".PDF"])
 def test_docs_add_list_show_remove(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
 ) -> None:
     db = tmp_path / "docs.db"
-    document_path = tmp_path / "refund.md"
-    document_path.write_text(
-        "# Refund Policy\nRefunds over $500 require manager approval.\n",
-        encoding="utf-8",
-    )
+    document_path = tmp_path / f"refund{suffix}"
+    quote = "Refunds over $500 require manager approval."
+    if suffix == ".PDF":
+        document_path.write_bytes(make_pdf(quote))
+    else:
+        document_path.write_text(f"# Refund Policy\n{quote}\n", encoding="utf-8")
     settings = MarmaSettings()
     dimensions = settings.embedding_dimensions or DEFAULT_EMBEDDING_DIMENSIONS
     compiled = CompiledProcedures(
         procedures=[
             ProcedureCandidate(
-                trigger_condition="customer requests a refund over $500",
+                trigger_condition="When a customer requests a refund over $500",
                 lesson="require manager approval before approving the refund",
                 tags=["approval"],
                 salience=0.8,
                 rule_key="refund-approval",
-                quote="Refunds over $500 require manager approval.",
+                quote=quote,
                 section="Refund Policy",
             )
         ]
@@ -234,7 +237,8 @@ def test_docs_add_list_show_remove(
     show_out = capsys.readouterr().out
     assert code == 0
     assert f"Refund Policy [policy] refund-policy ({document_id})" in show_out
-    assert "require manager approval" in show_out
+    assert "When a customer requests a refund over $500: require manager approval" in show_out
+    assert "When When" not in show_out
 
     code = main(["docs", "remove", document_id, "--db", str(db)])
     remove_out = capsys.readouterr().out
@@ -250,7 +254,7 @@ def test_docs_add_list_show_remove(
 def test_docs_add_rejects_unsupported_extension(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    unsupported = tmp_path / "document.pdf"
+    unsupported = tmp_path / "document.docx"
     unsupported.write_text("not supported", encoding="utf-8")
 
     code = main(["docs", "add", str(unsupported), "--db", str(tmp_path / "x.db")])

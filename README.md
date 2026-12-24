@@ -126,11 +126,12 @@ specific memory that supports it.
 ### Document-backed procedures (experimental)
 
 Ingest an SOP, policy, or note to extract procedures with source citations. Sources
-are stored independently, and their text is retained for citations. Supported formats are
-`.md`, `.markdown`, and `.txt`; PDF, OCR, image, and other file-format support is planned.
+are stored independently, and their text is retained for citations. The CLI and local demo
+accept `.md`, `.markdown`, `.txt`, and PDFs with embedded text.
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
+marma docs add handbook.pdf --kind policy
 marma docs list
 marma docs show <document_id>
 marma docs remove <document_id>
@@ -148,8 +149,13 @@ hits = await engine.recall(scope, "customer wants a refund")
 print(format_recall(hits))  # includes <source ...> citations with quote/section
 ```
 
-For large uploads, use `schedule_document(...)` and poll the document status. See the
-[adoption guide](docs/adopting-marma.md) for background processing, token budgets, and stats.
+PDF text is extracted locally and stored in chunks labeled by page. PDFs are limited to
+10 MiB, 50 pages, and 100,000 extracted characters. Marma checks the full PDF extraction
+against `MARMA_DOCUMENT_TOKEN_LIMIT` before making any provider calls. Export the relevant
+pages if a PDF exceeds a limit. Run OCR first for scanned documents.
+
+Use `schedule_document(...)` to run provider calls in the background and poll the document
+status. See the [adoption guide](docs/adopting-marma.md) for Python PDF uploads and usage stats.
 The local demo console (`make run-ui`) also has a Documents tab for uploading and querying
 sources. It is a development and example tool with no authentication; do not run it in
 production or expose it to untrusted networks.

@@ -133,13 +133,14 @@ def chunk_text(
     *,
     max_chars: int = DEFAULT_CHUNK_CHARS,
     overlap: int = DEFAULT_CHUNK_OVERLAP,
+    section: str | None = None,
 ) -> list[ChunkDraft]:
-    """Split markdown/plain text into section-aware chunks."""
+    """Split text into chunks, using Markdown headings if no section is supplied."""
     normalized = normalize_document_text(text)
     if not normalized:
         return []
     paragraphs: list[tuple[str | None, str]] = []
-    section: str | None = None
+    parse_headings = section is None
     paragraph_section: str | None = None
     buffer: list[str] = []
 
@@ -150,7 +151,7 @@ def chunk_text(
             buffer = []
 
     for line in normalized.split("\n"):
-        heading = _HEADING_PATTERN.match(line)
+        heading = _HEADING_PATTERN.match(line) if parse_headings else None
         if heading is not None:
             flush()
             section = heading.group(1).strip() or None
@@ -195,14 +196,13 @@ def chunk_text(
     return drafts
 
 
-async def compile_chunk(
-    llm: LLMProvider,
+def procedure_messages(
     *,
     title: str,
     kind: DocumentKind,
     chunk: ChunkDraft,
     allowed_tags: Sequence[str],
-) -> list[ProcedureCandidate]:
+) -> list[dict[str, str]]:
     prompt = PROCEDURE_COMPILER_PROMPT.format(allowed=", ".join(sorted(allowed_tags)))
     user_parts = [
         f"Document: {title}",
@@ -211,11 +211,22 @@ async def compile_chunk(
         "Passage:",
         chunk.text,
     ]
+    return [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": "\n".join(user_parts)},
+    ]
+
+
+async def compile_chunk(
+    llm: LLMProvider,
+    *,
+    title: str,
+    kind: DocumentKind,
+    chunk: ChunkDraft,
+    allowed_tags: Sequence[str],
+) -> list[ProcedureCandidate]:
     result = await llm.extract(
-        messages=[
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": "\n".join(user_parts)},
-        ],
+        messages=procedure_messages(title=title, kind=kind, chunk=chunk, allowed_tags=allowed_tags),
         response_model=CompiledProcedures,
     )
     normalized_chunk = _normalize_quote_text(chunk.text)

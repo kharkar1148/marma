@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
+from marma.document_files import MAX_PDF_BYTES, MAX_PDF_PAGES, MAX_PDF_TEXT_CHARS
 from marma.documents import (
     ChunkDraft,
     CompiledProcedures,
@@ -41,7 +42,7 @@ from marma.reconciliation import (
 from marma.stores.memory import InMemoryStore
 from marma.stores.sqlite import SQLiteStore
 from marma.usage import record_llm_usage
-from tests.fakes import FakeEmbedder, FakeLLM
+from tests.fakes import FakeEmbedder, FakeLLM, make_pdf
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 SCOPE = Scope(tenant_id="t1", app_id="app-a")
@@ -265,6 +266,75 @@ async def test_compile_chunk_validates_quotes_and_normalizes_whitespace() -> Non
 
 
 # --- document ingestion ----------------------------------------------------
+
+
+async def test_ingest_pdf_keeps_page_numbers_and_cites_the_source() -> None:
+    quote = "# Refunds over $500 require manager approval."
+    llm = FakeLLM(
+        compiled=compiled(
+            procedure(trigger="refund over $500", lesson="get manager approval", quote=quote)
+        )
+    )
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({"refund over $500": [1.0, 0.0, 0.0]}),
+    )
+    try:
+        result = await engine.ingest_document(SCOPE, title="Refunds", pdf=make_pdf("", quote))
+        chunks = await engine.list_document_chunks(SCOPE, result.document_id)
+        assert [(chunk.section, chunk.text) for chunk in chunks] == [("Page 2", quote)]
+        evidence = await engine._require_documents().list_evidence(result.created)
+        assert len(evidence) == 1
+        assert evidence[0].section == "Page 2"
+        assert evidence[0].quote == quote
+    finally:
+        await engine.close()
+
+
+@pytest.mark.parametrize(
+    ("pdf", "error"),
+    [
+        (b" " * (MAX_PDF_BYTES + 1), "10 MiB"),
+        (b"%PDF-1.7\ntruncated", "valid PDF"),
+        (make_pdf("rule", encrypted=True), "Encrypted PDFs"),
+        (make_pdf(*[""] * (MAX_PDF_PAGES + 1)), "50-page limit"),
+        (make_pdf("x" * (MAX_PDF_TEXT_CHARS + 1)), "100,000-character"),
+        (make_pdf(""), "no extractable text"),
+    ],
+    ids=["oversized", "corrupt", "encrypted", "too-many-pages", "too-much-text", "no-text"],
+)
+async def test_invalid_pdf_is_rejected_before_provider_calls(pdf: bytes, error: str) -> None:
+    llm = FakeLLM()
+    engine = MarmaEngine(store=InMemoryStore(), llm=llm, embedder=FakeEmbedder({}))
+    try:
+        with pytest.raises(ValueError, match=error):
+            await engine.ingest_document(SCOPE, title="Rejected PDF", pdf=pdf)
+        assert llm.calls == []
+        assert await engine.list_documents(SCOPE) == []
+    finally:
+        await engine.close()
+
+
+async def test_pdf_preflight_checks_all_chunks_before_scheduling() -> None:
+    llm = FakeLLM(compiled=compiled())
+    engine = MarmaEngine(
+        store=InMemoryStore(),
+        llm=llm,
+        embedder=FakeEmbedder({}),
+        document_token_limit=15_000,
+    )
+    try:
+        with pytest.raises(DocumentTokenLimitExceeded, match="2 chunks.*15,000"):
+            await engine.schedule_document(SCOPE, title="Over budget", pdf=make_pdf("A", "B"))
+        assert llm.calls == []
+        assert await engine.list_documents(SCOPE) == []
+
+        result = await engine.schedule_document(SCOPE, title="Within budget", pdf=make_pdf("A"))
+        assert result.status == "scheduled"
+    finally:
+        await engine.close()
+    assert llm.calls == [CompiledProcedures]
 
 
 async def test_ingest_document_creates_cited_procedures_and_is_recallable() -> None:

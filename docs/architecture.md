@@ -204,9 +204,10 @@ Each upload is an independent document source: marma does not compare versions, 
 
 ```mermaid
 flowchart TD
-    Start(["ingest_document() or schedule_document()"]) --> Normalize["normalize_document_text()"]
-    Normalize --> Chunk["chunk_text()<br/>section-aware, ~3500 chars, 200 overlap"]
-    Chunk --> Store["Store DocumentSource (pending)<br/>+ DocumentChunk rows"]
+    Start(["ingest_document() or schedule_document()"]) --> Normalize["Normalize text or extract PDF text locally"]
+    Normalize --> Chunk["Chunk by Markdown section or PDF page<br/>~3500 chars, 200 overlap"]
+    Chunk --> Preflight["For PDF uploads, check extraction token reserve"]
+    Preflight --> Store["Store DocumentSource (pending)<br/>+ DocumentChunk rows"]
     Store --> Blocking{"Blocking?"}
     Blocking -- "ingest_document" --> Process["_process_document()<br/>status: processing"]
     Blocking -- "schedule_document" --> Bg["Return scheduled;<br/>process in background<br/>max 10 concurrent documents"]
@@ -226,6 +227,7 @@ flowchart TD
 Document processing details:
 
 - Limits: `MAX_DOCUMENT_CHARS = 2,000,000`, `MAX_DOCUMENT_CHUNKS = 500`, `MAX_CANDIDATES_PER_CHUNK = 10`.
+- PDF uploads are capped at 10 MiB, 50 pages, and 100,000 extracted characters. The engine chunks embedded text per page and checks the sum of extraction prompt and completion reserves against the document budget before writing the source or calling any provider.
 - The compiler prompt asks for actionable procedures only, verbatim quotes, and tags from the allowed list. Candidates whose quote is not present in the chunk are dropped. Procedures are deduped by `rule_key` or by trigger/lesson casefold.
 - Document procedures are embedded in one batch. `_MeteredLLM` reserves prompt bytes plus completion tokens before each call and rejects work that would exceed the per-document token budget (default 1,000,000). Providers without usage metadata are conservatively estimated.
 - During document reconciliation, `UPDATE` is coerced to `SUPERSEDE` so a new source creates replacement rules rather than silently rewriting an existing memory. `NOOP` attaches legacy evidence only if the matched memory has no evidence yet.
@@ -590,4 +592,4 @@ Constructor arguments take precedence where accepted: `create_engine(settings=..
 
 - **Python library:** `MarmaEngine` exposes recall, advise, remember, store_memory, import_memories, update_memory, ingest_event, document ingest/list/read/forget, maintenance, and `close()`. `create_engine()` builds the default SQLite-backed engine.
 - **MCP server (`marma-mcp` / `python -m marma.mcp`):** one process serves one configured scope. Tools include `recall`, `list_memories`, `advise`, `remember`, `store_memory`, `ingest_event`, `ingest_document` (schedules text), `list_documents`, `read_source`, `forget`, `consolidate`, and `prune`. See [docs/mcp.md](mcp.md).
-- **CLI (`marma`):** local setup/demo and document management (`marma docs add|list|show|remove`), including file/folder ingestion and removal. File and folder arguments accept `.md`/`.markdown`/`.txt` text only; PDF/OCR is not supported.
+- **CLI (`marma`):** local setup/demo and document management (`marma docs add|list|show|remove`), including file/folder ingestion and removal. File and folder arguments accept `.md`, `.markdown`, `.txt`, and PDFs with embedded text.

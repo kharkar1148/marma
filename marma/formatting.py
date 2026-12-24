@@ -1,8 +1,15 @@
+import re
 from collections.abc import Sequence
 from typing import Literal
 from xml.sax.saxutils import escape, quoteattr
 
 from marma.models import MemoryEvidence, RecallHit
+
+
+def format_trigger(trigger: str) -> str:
+    """Render a memory trigger with a single leading When."""
+    condition = re.sub(r"^(?:when(?:\s+|$))+", "", trigger.strip(), flags=re.IGNORECASE)
+    return f"When {condition}" if condition else "When"
 
 
 def format_recall(
@@ -51,7 +58,7 @@ def _markdown(hits: Sequence[RecallHit]) -> str:
     lines = ["## Relevant lessons"]
     for hit in hits:
         record = hit.record
-        line = f"- When {record.trigger_condition}: {record.lesson}"
+        line = f"- {format_trigger(record.trigger_condition)}: {record.lesson}"
         citations: list[str] = []
         for evidence in _document_evidence(hit.evidence):
             title = evidence.document_title or evidence.document_id or "source"

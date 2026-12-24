@@ -10,10 +10,12 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from marma import maintenance
+from marma.document_files import chunk_pdf
 from marma.documents import (
     MAX_DOCUMENT_CHARS,
     MAX_DOCUMENT_CHUNKS,
     ChunkDraft,
+    CompiledProcedures,
     DocumentForgetResult,
     DocumentIngestResult,
     DocumentSummary,
@@ -21,6 +23,7 @@ from marma.documents import (
     chunk_text,
     compile_chunk,
     normalize_document_text,
+    procedure_messages,
     slugify,
 )
 from marma.errors import ConfigurationError, DocumentTokenLimitExceeded
@@ -542,17 +545,19 @@ class MarmaEngine:
         scope: Scope,
         *,
         title: str,
-        text: str,
+        text: str | None = None,
+        pdf: bytes | None = None,
         document_key: str | None = None,
         kind: DocumentKind = DocumentKind.SOP,
         source_uri: str | None = None,
         effective_at: datetime | None = None,
     ) -> DocumentIngestResult:
-        """Store an independent source, then compile it into cited procedures."""
+        """Store a source from text or PDF bytes, then compile it into cited procedures."""
         staged = await self._stage_document(
             scope,
             title=title,
             text=text,
+            pdf=pdf,
             document_key=document_key,
             kind=kind,
             source_uri=source_uri,
@@ -565,13 +570,14 @@ class MarmaEngine:
         scope: Scope,
         *,
         title: str,
-        text: str,
+        text: str | None = None,
+        pdf: bytes | None = None,
         document_key: str | None = None,
         kind: DocumentKind = DocumentKind.SOP,
         source_uri: str | None = None,
         effective_at: datetime | None = None,
     ) -> DocumentIngestResult:
-        """Persist an independent document source and process it in the background.
+        """Persist a source from text or PDF bytes and process it in the background.
 
         Returns as soon as the source and chunks are stored. Poll
         ``get_document`` or ``list_documents`` for the processing status
@@ -581,6 +587,7 @@ class MarmaEngine:
             scope,
             title=title,
             text=text,
+            pdf=pdf,
             document_key=document_key,
             kind=kind,
             source_uri=source_uri,
@@ -667,23 +674,28 @@ class MarmaEngine:
         scope: Scope,
         *,
         title: str,
-        text: str,
+        text: str | None,
+        pdf: bytes | None,
         document_key: str | None,
         kind: DocumentKind,
         source_uri: str | None,
         effective_at: datetime | None,
     ) -> _StagedDocument:
         documents = self._require_documents()
-        normalized = normalize_document_text(text)
-        if not normalized:
-            raise ValueError("Document text is empty.")
-        if len(normalized) > MAX_DOCUMENT_CHARS:
-            raise ValueError(f"Document must be {MAX_DOCUMENT_CHARS} characters or fewer.")
+        if (text is None) == (pdf is None):
+            raise ValueError("Provide either document text or PDF bytes.")
         clean_title = title.strip()
         if not clean_title:
             raise ValueError("Document title is required.")
         key = slugify(document_key) if document_key else slugify(clean_title)
-        drafts = chunk_text(normalized)
+        if pdf is not None:
+            drafts = await asyncio.to_thread(chunk_pdf, pdf)
+            self._check_pdf_extraction_budget(clean_title, kind, drafts)
+        else:
+            normalized = normalize_document_text(text or "")
+            if len(normalized) > MAX_DOCUMENT_CHARS:
+                raise ValueError(f"Document must be {MAX_DOCUMENT_CHARS} characters or fewer.")
+            drafts = chunk_text(normalized)
         if not drafts:
             raise ValueError("Document text is empty.")
         if len(drafts) > MAX_DOCUMENT_CHUNKS:
@@ -716,6 +728,24 @@ class MarmaEngine:
             document=document,
             chunks=chunks,
         )
+
+    def _check_pdf_extraction_budget(
+        self, title: str, kind: DocumentKind, drafts: Sequence[ChunkDraft]
+    ) -> None:
+        reserve = sum(
+            estimate_prompt_tokens(
+                procedure_messages(title=title, kind=kind, chunk=draft, allowed_tags=ALLOWED_TAGS),
+                CompiledProcedures,
+            )
+            + MAX_DOCUMENT_COMPLETION_TOKENS_PER_CALL
+            for draft in drafts
+        )
+        if reserve > self._document_token_limit:
+            raise DocumentTokenLimitExceeded(
+                f"PDF extraction for {len(drafts):,} chunks reserves {reserve:,} tokens, "
+                f"above the per-document limit of {self._document_token_limit:,}. "
+                "Export the relevant pages and retry."
+            )
 
     async def _process_document(self, staged: _StagedDocument) -> DocumentIngestResult:
         documents = self._require_documents()
