@@ -1,12 +1,42 @@
 from collections.abc import Mapping, Sequence
+from io import BytesIO
 from typing import Any, cast
 
 from pydantic import BaseModel
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from marma.documents import CompiledProcedures
 from marma.models import ExplicitMemory
 from marma.reconciliation import ExtractionResult, ReconciliationPlan
 from marma.synthesis import Recommendation
+
+
+def make_pdf(*pages: str, encrypted: bool = False) -> bytes:
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for text in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        if not text:
+            continue
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET".encode("ascii"))
+        page.replace_contents(stream.flate_encode())
+    if encrypted:
+        writer.encrypt("test-password")
+    with BytesIO() as output:
+        writer.write(output)
+        return output.getvalue()
 
 
 class FakeLLM:

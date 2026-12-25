@@ -8,3 +8,7 @@ class ConfigurationError(MarmaError):
 
 class DocumentTokenLimitExceeded(MarmaError):
     """Raised when document processing reaches its configured token budget."""
+
+
+class PDFWorkersBusy(MarmaError):
+    """Raised when all PDF extraction workers are occupied."""

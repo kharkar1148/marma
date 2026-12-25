@@ -22,7 +22,8 @@ flowchart LR
         CLI --> Engine
     end
 
-    Files["Markdown / text files"]
+    Files["Markdown, text, and PDF files"]
+    PDFWorker["Local PDF extraction subprocess"]
     LLM["LLM endpoint<br/>OpenAI or compatible"]
     Embed["Embedding endpoint<br/>OpenAI or compatible"]
     DB[("SQLite file<br/>MARMA_DB_PATH")]
@@ -30,12 +31,14 @@ flowchart LR
     App --> Caller --> Engine
     MCPHost --> MCP
     Files --> CLI
+    Documents -- "PDF bytes" --> PDFWorker
+    PDFWorker -- "text per page" --> Documents
     Engine -- "extract / reconcile / advise" --> LLM
     Engine -- "embed triggers and queries" --> Embed
     Engine -- "memories, documents, chunks, evidence" --> DB
 ```
 
-`marma` is a library, not a hosted service. The library runs in the caller's process; the optional MCP server and CLI also run locally in separate processes. The only network calls go to the configured LLM and embedding endpoints. A document upload is stored in SQLite and then compiled into normal memories with source evidence.
+The Marma library runs in the caller's process. The optional MCP server and CLI run locally in separate processes. The document pipeline starts a local subprocess to extract PDF text. During ingestion, Marma stages the document before calling the configured LLM and embedding endpoints. The default SQLite store retains the document chunks and the evidence attached to compiled memories.
 
 ## 2. Module structure
 
@@ -47,6 +50,8 @@ flowchart TD
     MCP["mcp/server.py<br/>MCP tools"]
     Factory["factory.py<br/>create_engine()"]
     Engine["engine.py<br/>MarmaEngine"]
+    DocumentFiles["document_files.py<br/>file input and PDF worker management"]
+    PDFWorker["_pdf_worker.py<br/>local subprocess using pypdf"]
     Documents["documents.py<br/>chunk_text, compile_chunk"]
     Salience["salience.py<br/>SalienceGate, event_to_text"]
     Reconcile["reconciliation.py<br/>extract and decide prompts"]
@@ -57,7 +62,7 @@ flowchart TD
     Tags["tags.py<br/>ALLOWED_TAGS"]
     Budget["token_budget.py<br/>prompt/embedding reserves"]
     Usage["usage.py<br/>per-call usage sink"]
-    Protocols["protocols.py<br/>MemoryStore, DocumentStore,<br/>LLMProvider, EmbeddingProvider"]
+    Protocols["protocols.py<br/>MemoryStore, TransactionalDocumentStore,<br/>LLMProvider, EmbeddingProvider"]
     Models["models.py<br/>Scope, WisdomRecord, documents, evidence"]
     Errors["errors.py<br/>ConfigurationError, token limit"]
     Vectors["vectors.py<br/>cosine_similarities"]
@@ -68,6 +73,7 @@ flowchart TD
     Migrations["stores/migrations/<br/>Alembic revisions + runner"]
 
     CLI --> Engine
+    CLI --> DocumentFiles
     CLI --> Factory
     MCP --> Engine
     MCP --> Factory
@@ -78,6 +84,7 @@ flowchart TD
     Factory --> Engine
 
     Engine --> Documents
+    Engine --> DocumentFiles
     Engine --> Salience
     Engine --> Reconcile
     Engine --> Synthesis
@@ -91,6 +98,8 @@ flowchart TD
     Engine --> Models
     Engine --> Errors
 
+    DocumentFiles -- "starts subprocess for PDFs" --> PDFWorker
+    DocumentFiles --> Documents
     Documents --> Protocols
     Documents --> Models
     Synthesis --> Protocols
@@ -204,9 +213,15 @@ Each upload is an independent document source: marma does not compare versions, 
 
 ```mermaid
 flowchart TD
-    Start(["ingest_document() or schedule_document()"]) --> Normalize["normalize_document_text()"]
-    Normalize --> Chunk["chunk_text()<br/>section-aware, ~3500 chars, 200 overlap"]
-    Chunk --> Store["Store DocumentSource (pending)<br/>+ DocumentChunk rows"]
+    Start(["ingest_document() or schedule_document()"]) --> Input{"Input type"}
+    Input -- "Markdown or plain text" --> Normalize["Normalize and validate text in-process"]
+    Normalize --> TextChunk["Chunk text using Markdown headings when present"]
+    Input -- "PDF bytes" --> CheckPDF["Validate PDF bytes and acquire worker slot"]
+    CheckPDF --> ExtractPDF["Separate subprocess extracts text per page<br/>10-second deadline, 2 workers per process"]
+    ExtractPDF --> PDFChunk["Chunk text in-process by original page number"]
+    PDFChunk --> Preflight["Check PDF extraction token reserve"]
+    TextChunk --> Store["Store DocumentSource (pending)<br/>+ DocumentChunk rows"]
+    Preflight --> Store
     Store --> Blocking{"Blocking?"}
     Blocking -- "ingest_document" --> Process["_process_document()<br/>status: processing"]
     Blocking -- "schedule_document" --> Bg["Return scheduled;<br/>process in background<br/>max 10 concurrent documents"]
@@ -218,19 +233,21 @@ flowchart TD
     Procedures -- yes --> EmbedProc["Embed trigger_condition for all procedures<br/>enforce per-document token budget"]
     EmbedProc --> Neighbor["For each procedure: same-scope<br/>level-0 neighbor search"]
     Neighbor --> Decisions["Batched decide_actions()<br/>for procedures with neighbors (50 per batch)"]
-    Decisions --> Apply["Apply decisions in order<br/>UPDATE coerced to SUPERSEDE"]
-    Apply --> Attach["Attach MemoryEvidence per memory<br/>document_id, chunk_id, quote, section"]
-    Attach --> Ready["status: ready<br/>DocumentIngestResult"]
+    Decisions --> Apply["Begin transaction and check source status<br/>Apply decisions in order"]
+    Apply --> Attach["Attach MemoryEvidence per memory<br/>source IDs, quote, section, PDF page if present"]
+    Attach --> Ready["Set status to ready and commit transaction<br/>DocumentIngestResult"]
 ```
 
 Document processing details:
 
 - Limits: `MAX_DOCUMENT_CHARS = 2,000,000`, `MAX_DOCUMENT_CHUNKS = 500`, `MAX_CANDIDATES_PER_CHUNK = 10`.
+- PDF uploads are capped at 10 MiB, 50 pages, and 100,000 extracted characters. A bounded subprocess extracts the text before staging. The engine chunks embedded text per page, uses the stored page number for citations, and checks extraction reserves against the document budget before writing the source or calling any provider.
 - The compiler prompt asks for actionable procedures only, verbatim quotes, and tags from the allowed list. Candidates whose quote is not present in the chunk are dropped. Procedures are deduped by `rule_key` or by trigger/lesson casefold.
 - Document procedures are embedded in one batch. `_MeteredLLM` reserves prompt bytes plus completion tokens before each call and rejects work that would exceed the per-document token budget (default 1,000,000). Providers without usage metadata are conservatively estimated.
 - During document reconciliation, `UPDATE` is coerced to `SUPERSEDE` so a new source creates replacement rules rather than silently rewriting an existing memory. `NOOP` attaches legacy evidence only if the matched memory has no evidence yet.
 - `schedule_document()` returns status `scheduled` immediately after storing source and chunks. Poll `get_document()` / `list_documents()` for document status: `pending` → `processing` → `ready` or `failed`. On restart, `resume_pending_documents()` resumes `pending` sources and marks interrupted `processing` sources as `failed`.
-- `forget_document()` cancels an in-flight task, deletes the document's evidence, deletes memories that have no remaining active evidence, and removes the document and chunks. Document processing checks for deletion between steps and aborts with `_DocumentAborted`.
+- Publishing commits all memory changes, evidence, and the `ready` status together. A failed write rolls back the full set of changes. Provider calls finish before the transaction begins.
+- `forget_document()` cancels local in-flight processing. It removes the document, chunks, evidence, and memories without other active evidence in one transaction. Publishing checks the source status inside its transaction so it cannot publish a deleted source.
 
 ## 4. Reconciliation rules
 
@@ -590,4 +607,4 @@ Constructor arguments take precedence where accepted: `create_engine(settings=..
 
 - **Python library:** `MarmaEngine` exposes recall, advise, remember, store_memory, import_memories, update_memory, ingest_event, document ingest/list/read/forget, maintenance, and `close()`. `create_engine()` builds the default SQLite-backed engine.
 - **MCP server (`marma-mcp` / `python -m marma.mcp`):** one process serves one configured scope. Tools include `recall`, `list_memories`, `advise`, `remember`, `store_memory`, `ingest_event`, `ingest_document` (schedules text), `list_documents`, `read_source`, `forget`, `consolidate`, and `prune`. See [docs/mcp.md](mcp.md).
-- **CLI (`marma`):** local setup/demo and document management (`marma docs add|list|show|remove`), including file/folder ingestion and removal. File and folder arguments accept `.md`/`.markdown`/`.txt` text only; PDF/OCR is not supported.
+- **CLI (`marma`):** local setup/demo and document management (`marma docs add|list|show|remove`). Pass explicit file paths to ingest `.md`, `.markdown`, `.txt`, and PDFs with embedded text.

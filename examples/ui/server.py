@@ -40,6 +40,8 @@ from marma import (
     event_to_text,
     format_recall,
 )
+from marma.document_files import MAX_PDF_BYTES, read_document_file
+from marma.errors import DocumentTokenLimitExceeded, PDFWorkersBusy
 from marma.stores.orm import MemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,7 +114,7 @@ def parse_document_kind(raw: Any) -> DocumentKind:
         raise ValueError(f"Unsupported document kind {value!r}; choose one of: {allowed}.") from exc
 
 
-def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, str | None]:
+def read_document_upload() -> tuple[Scope, str, str | bytes, str | None, DocumentKind, str | None]:
     if request.is_json:
         payload = body()
         scope = parse_scope(payload)
@@ -129,6 +131,7 @@ def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, s
         kind = parse_document_kind(payload.get("kind"))
         return scope, title, text, document_key, kind, source_uri
 
+    request.max_content_length = MAX_PDF_BYTES + 256 * 1024
     raw_scope = request.form.get("scope")
     if raw_scope:
         try:
@@ -147,18 +150,12 @@ def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, s
     scope = parse_scope({"scope": scope_data})
 
     upload = request.files.get("file")
-    text = str(request.form.get("text") or "")
+    content: str | bytes = str(request.form.get("text") or "")
     filename = ""
     source_uri: str | None = None
     if upload is not None and upload.filename:
         filename = Path(upload.filename).name
-        suffix = Path(filename).suffix.lower()
-        if suffix not in {".md", ".txt"}:
-            raise ValueError("Only .md and .txt document uploads are supported.")
-        try:
-            text = upload.read().decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise ValueError("Document must be valid UTF-8 text.") from exc
+        content = read_document_file(upload.stream, filename)
         source_uri = filename
 
     stem = Path(filename).stem if filename else ""
@@ -169,10 +166,10 @@ def read_document_upload() -> tuple[Scope, str, str, str | None, DocumentKind, s
     document_key = str(request.form.get("document_key") or "").strip() or stem or None
     if not title:
         raise ValueError("Document title is required.")
-    if not text.strip():
-        raise ValueError("Choose a .md/.txt file or paste document text.")
+    if isinstance(content, str) and not content.strip():
+        raise ValueError("Choose a Markdown, text, or PDF file or paste document text.")
     kind = parse_document_kind(request.form.get("kind"))
-    return scope, title, text, document_key, kind, source_uri
+    return scope, title, content, document_key, kind, source_uri
 
 
 def _memory_scope_filters(scope: Scope) -> tuple[Any, ...]:
@@ -320,12 +317,13 @@ def documents_list() -> Any:
 
 @app.post("/api/documents")
 def documents_ingest() -> Any:
-    scope, title, text, document_key, kind, source_uri = read_document_upload()
+    scope, title, content, document_key, kind, source_uri = read_document_upload()
     result = run(
         engine.schedule_document(
             scope,
             title=title,
-            text=text,
+            text=content if isinstance(content, str) else None,
+            pdf=content if isinstance(content, bytes) else None,
             document_key=document_key,
             kind=kind,
             source_uri=source_uri,
@@ -435,8 +433,14 @@ def http_error(error: HTTPException) -> Any:
 
 
 @app.errorhandler(ValueError)
-def value_error(error: ValueError) -> Any:
+@app.errorhandler(DocumentTokenLimitExceeded)
+def invalid_input(error: ValueError | DocumentTokenLimitExceeded) -> Any:
     return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(PDFWorkersBusy)
+def pdf_workers_busy(error: PDFWorkersBusy) -> Any:
+    return jsonify(error=str(error)), 503
 
 
 @app.errorhandler(Exception)

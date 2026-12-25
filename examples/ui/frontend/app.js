@@ -397,6 +397,15 @@ function documentCitations(evidence) {
   );
 }
 
+function triggerWithoutWhen(trigger) {
+  return trigger.trim().replace(/^(?:when(?:\s+|$))+/i, "");
+}
+
+function formatTrigger(trigger) {
+  const condition = triggerWithoutWhen(trigger);
+  return condition ? `When ${condition}` : "When";
+}
+
 function memoryCard(record, { source, score, cited = false, evidence } = {}) {
   const meta = el(
     "div",
@@ -412,7 +421,7 @@ function memoryCard(record, { source, score, cited = false, evidence } = {}) {
   return el(
     "article",
     { class: cited ? "memory cited" : "memory" },
-    el("div", { class: "trigger", text: `When ${record.trigger_condition}` }),
+    el("div", { class: "trigger", text: formatTrigger(record.trigger_condition) }),
     el("div", { class: "lesson", text: record.lesson }),
     documentCitations(evidence),
     tagList(record.tags),
@@ -469,7 +478,7 @@ function renderHits(hits, block) {
 
 function formatBlock(hits) {
   const lines = hits.map(
-    (hit) => `- When ${hit.record.trigger_condition}, ${hit.record.lesson}`,
+    (hit) => `- ${formatTrigger(hit.record.trigger_condition)}, ${hit.record.lesson}`,
   );
   return lines.join("\n");
 }
@@ -933,7 +942,7 @@ function renderDocuments(documents) {
         el("h2", { text: "No documents yet" }),
         el("p", {
           class: "muted small",
-          text: "Upload a .md or .txt file or paste document text above.",
+          text: "Upload a Markdown, text, or PDF file or paste document text above.",
         }),
       ),
     );
@@ -1124,7 +1133,7 @@ function applyMemoryFilters() {
           "td",
           { class: "cell-memory", "data-label": "Memory" },
           el("span", { class: "memory-field-label", text: "When" }),
-          el("div", { class: "cell-trigger", text: row.trigger_condition }),
+          el("div", { class: "cell-trigger", text: triggerWithoutWhen(row.trigger_condition) }),
           el("span", { class: "memory-field-label", text: "Lesson" }),
           el("div", { class: "cell-lesson", text: row.lesson }),
         ),
@@ -1147,7 +1156,7 @@ function deleteButton(row) {
     '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
   button.addEventListener("click", () => {
     const confirmed = window.confirm(
-      `Delete this memory?\n\nWhen ${row.trigger_condition}\n${row.lesson}\n\nThis cannot be undone.`,
+      `Delete this memory?\n\n${formatTrigger(row.trigger_condition)}\n${row.lesson}\n\nThis cannot be undone.`,
     );
     if (!confirmed) return;
     withBusy($("#memories-table"), async () => {

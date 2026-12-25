@@ -1,5 +1,6 @@
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 
 import numpy as np
 
@@ -32,6 +33,24 @@ class InMemoryStore:
 
     async def close(self) -> None:
         return None
+
+    @asynccontextmanager
+    async def document_transaction(self) -> AsyncIterator[None]:
+        # The in-memory operations in this transaction do not suspend.
+        records = self._records.copy()
+        embeddings = self._embeddings.copy()
+        documents = self._documents.copy()
+        chunks = self._chunks.copy()
+        evidence = self._evidence.copy()
+        try:
+            yield
+        except BaseException:
+            self._records = records
+            self._embeddings = embeddings
+            self._documents = documents
+            self._chunks = chunks
+            self._evidence = evidence
+            raise
 
     async def add(self, record: WisdomRecord, embedding: Sequence[float]) -> None:
         self._records[record.id] = record

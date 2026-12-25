@@ -1,6 +1,8 @@
 import json
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -8,7 +10,12 @@ from typing import Any, Literal, cast
 import numpy as np
 from sqlalchemy import bindparam, delete, select, text
 from sqlalchemy import create_engine as create_sync_engine
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import Session
 
 from marma.errors import ConfigurationError, MarmaError
@@ -199,6 +206,9 @@ class SQLiteStore:
             sync_engine.dispose()
         self._engine: AsyncEngine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
         self._sessions = async_sessionmaker(self._engine, expire_on_commit=False)
+        self._document_session: ContextVar[AsyncSession | None] = ContextVar(
+            "document_session", default=None
+        )
 
     @staticmethod
     def _prepare(engine: Any, embedding_model: str, dimensions: int) -> None:
@@ -222,6 +232,27 @@ class SQLiteStore:
     async def close(self) -> None:
         await self._engine.dispose()
 
+    @asynccontextmanager
+    async def document_transaction(self) -> AsyncIterator[None]:
+        async with self._sessions.begin() as session:
+            # Serialize publishers and forget operations before either reads the source.
+            await session.execute(text("BEGIN IMMEDIATE"))
+            token = self._document_session.set(session)
+            try:
+                yield
+            finally:
+                self._document_session.reset(token)
+
+    @asynccontextmanager
+    async def _session(self, *, write: bool = False) -> AsyncIterator[AsyncSession]:
+        document_session = self._document_session.get()
+        if document_session is not None:
+            yield document_session
+            return
+        session_context = self._sessions.begin() if write else self._sessions()
+        async with session_context as session:
+            yield session
+
     def _blob(self, embedding: Sequence[float]) -> bytes:
         if len(embedding) != self._dimensions:
             raise MarmaError(
@@ -235,7 +266,7 @@ class SQLiteStore:
             embedding=self._blob(embedding),
             **_record_values(record),
         )
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             session.add(row)
             await session.flush()
             await session.execute(
@@ -244,12 +275,12 @@ class SQLiteStore:
             )
 
     async def get(self, record_id: str) -> WisdomRecord | None:
-        async with self._sessions() as session:
+        async with self._session() as session:
             row = await session.get(MemoryRow, record_id)
             return _row_to_record(row) if row is not None else None
 
     async def update(self, record: WisdomRecord, embedding: Sequence[float] | None = None) -> None:
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             row = await session.get(MemoryRow, record.id)
             if row is None:
                 raise KeyError(record.id)
@@ -271,7 +302,7 @@ class SQLiteStore:
             return
         ids = list(record_ids)
         deleted_ids = set(ids)
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             rows = (await session.scalars(select(MemoryRow))).all()
             for row in rows:
                 if row.id in deleted_ids:
@@ -301,7 +332,7 @@ class SQLiteStore:
         )
         if scope is not None:
             statement = statement.where(*_scope_filters(scope))
-        async with self._sessions() as session:
+        async with self._session() as session:
             rows = (await session.scalars(statement)).all()
         return [
             (
@@ -366,7 +397,7 @@ class SQLiteStore:
             "abstraction_level": abstraction_level,
             "limit": limit,
         }
-        async with self._sessions() as session:
+        async with self._session() as session:
             ranked_ids = (await session.execute(statement, params)).all()
             if not ranked_ids:
                 return []
@@ -383,7 +414,7 @@ class SQLiteStore:
         self, document: DocumentSource, chunks: Sequence[DocumentChunk]
     ) -> None:
         scope = document.scope
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             session.add(
                 DocumentRow(
                     id=document.id,
@@ -418,7 +449,7 @@ class SQLiteStore:
                 )
 
     async def get_document(self, document_id: str) -> DocumentSource | None:
-        async with self._sessions() as session:
+        async with self._session() as session:
             row = await session.get(DocumentRow, document_id)
             return _row_to_document(row) if row is not None else None
 
@@ -428,7 +459,7 @@ class SQLiteStore:
             .where(*_document_scope_filters(scope))
             .order_by(DocumentRow.ingested_at, DocumentRow.id)
         )
-        async with self._sessions() as session:
+        async with self._session() as session:
             rows = (await session.scalars(statement)).all()
             return [_row_to_document(row) for row in rows]
 
@@ -440,7 +471,7 @@ class SQLiteStore:
         error: str | None = None,
         stats: DocumentProcessingStats | None = None,
     ) -> None:
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             row = await session.get(DocumentRow, document_id)
             if row is None:
                 return
@@ -454,7 +485,7 @@ class SQLiteStore:
             .where(DocumentRow.status.in_(("pending", "processing")))
             .order_by(DocumentRow.ingested_at, DocumentRow.id)
         )
-        async with self._sessions() as session:
+        async with self._session() as session:
             rows = (await session.scalars(statement)).all()
             return [_row_to_document(row) for row in rows]
 
@@ -464,12 +495,12 @@ class SQLiteStore:
             .where(DocumentChunkRow.document_id == document_id)
             .order_by(DocumentChunkRow.ordinal)
         )
-        async with self._sessions() as session:
+        async with self._session() as session:
             rows = (await session.scalars(statement)).all()
             return [_row_to_chunk(row) for row in rows]
 
     async def get_chunk(self, chunk_id: str) -> DocumentChunk | None:
-        async with self._sessions() as session:
+        async with self._session() as session:
             row = await session.get(DocumentChunkRow, chunk_id)
             return _row_to_chunk(row) if row is not None else None
 
@@ -479,7 +510,7 @@ class SQLiteStore:
             MemoryEvidenceRow.origin_kind == "document",
             MemoryEvidenceRow.active.is_(True),
         )
-        async with self._sessions() as session:
+        async with self._session() as session:
             memory_ids = sorted(set((await session.scalars(evidence_statement)).all()))
             if not memory_ids:
                 return []
@@ -497,7 +528,7 @@ class SQLiteStore:
             if evidence.chunk_id is None
             else MemoryEvidenceRow.chunk_id == evidence.chunk_id,
         )
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             existing = await session.scalar(statement)
             if existing is not None:
                 if not existing.active:
@@ -533,13 +564,13 @@ class SQLiteStore:
         if active_only:
             statement = statement.where(MemoryEvidenceRow.active.is_(True))
         statement = statement.order_by(MemoryEvidenceRow.created_at, MemoryEvidenceRow.id)
-        async with self._sessions() as session:
+        async with self._session() as session:
             rows = (await session.scalars(statement)).all()
             return [_row_to_evidence(row) for row in rows]
 
     async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]:
         statement = select(MemoryEvidenceRow).where(MemoryEvidenceRow.document_id == document_id)
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             rows = (await session.scalars(statement)).all()
             affected = sorted({row.memory_id for row in rows})
             await session.execute(
@@ -548,7 +579,7 @@ class SQLiteStore:
             return affected, len(rows)
 
     async def delete_document(self, document_id: str) -> None:
-        async with self._sessions.begin() as session:
+        async with self._session(write=True) as session:
             await session.execute(
                 delete(DocumentChunkRow).where(DocumentChunkRow.document_id == document_id)
             )

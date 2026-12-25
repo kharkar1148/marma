@@ -71,8 +71,8 @@ Document-backed procedures are cited on `recall` hits. The `recall` result inclu
 formatted `context` block and structured hits with evidence (`document_id`, `chunk_id`,
 `quote`, `section`, `document_title`). Use `read_source` to read the cited passage, and
 `list_documents` to inspect sources the server has ingested. MCP `ingest_document` accepts
-text only; use the CLI (`marma docs add|list|show|remove`) for files, folders, and
-`forget_document`.
+text only. Use `marma docs add` for file ingestion and `marma docs remove` to forget
+a document.
 
 ## Host configuration
 

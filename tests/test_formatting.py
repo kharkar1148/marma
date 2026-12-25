@@ -52,6 +52,22 @@ def test_markdown_lists_each_lesson() -> None:
     assert "- When rollback: snapshot" in output
 
 
+def test_markdown_renders_a_single_when_prefix() -> None:
+    output = format_recall(
+        [
+            hit("  when deploy fails", "run migrations"),
+            hit("When WHEN\trollback starts", "snapshot"),
+            hit("When2Meet registration opens", "share the link"),
+        ],
+        style="markdown",
+    )
+    assert output.splitlines()[1:] == [
+        "- When deploy fails: run migrations",
+        "- When rollback starts: snapshot",
+        "- When When2Meet registration opens: share the link",
+    ]
+
+
 def document_hit(*, active: bool = True) -> RecallHit:
     base = hit("customer asks for a refund over $500", "require manager approval")
     evidence = MemoryEvidence(

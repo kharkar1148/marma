@@ -1,4 +1,5 @@
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -89,6 +90,13 @@ class DocumentStore(Protocol):
     async def delete_document_evidence(self, document_id: str) -> tuple[list[str], int]: ...
 
     async def delete_document(self, document_id: str) -> None: ...
+
+
+@runtime_checkable
+class TransactionalDocumentStore(MemoryStore, DocumentStore, Protocol):
+    def document_transaction(self) -> AbstractAsyncContextManager[None]:
+        """Commit document and memory writes together, or roll back on error."""
+        ...
 
 
 class LLMProvider(Protocol):
