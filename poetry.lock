@@ -4229,4 +4229,4 @@ mcp = ["mcp"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13"
-content-hash = "028d9681a306828eaa546fcb4b4fd47bad7a462bef2035750ed01f13bb6c894c"
+content-hash = "d00bc2c6aab2200c5fcfec05848d338bf37ee00badf5ca495890d7e354aa0036"

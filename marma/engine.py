@@ -45,7 +45,13 @@ from marma.models import (
     WisdomCandidate,
     WisdomRecord,
 )
-from marma.protocols import DocumentStore, EmbeddingProvider, LLMProvider, MemoryStore
+from marma.protocols import (
+    DocumentStore,
+    EmbeddingProvider,
+    LLMProvider,
+    MemoryStore,
+    TransactionalDocumentStore,
+)
 from marma.ranking import RankingConfig, reciprocal_rank_fusion, score_records
 from marma.reconciliation import (
     PendingCandidate,
@@ -254,6 +260,15 @@ class MarmaEngine:
         if self._documents is None:
             raise ConfigurationError("This memory store does not support document provenance.")
         return self._documents
+
+    def _require_transactional_documents(self) -> TransactionalDocumentStore:
+        documents = self._require_documents()
+        if not isinstance(documents, TransactionalDocumentStore) or documents is not self._store:
+            raise ConfigurationError(
+                "Document ingestion and deletion require one store that supports "
+                "transactions for both memories and documents."
+            )
+        return documents
 
     async def _ensure_document_processing(self, document_id: str) -> None:
         documents = self._require_documents()
@@ -603,21 +618,24 @@ class MarmaEngine:
 
     async def resume_pending_documents(self) -> int:
         """Resume source documents left unfinished by a previous process."""
-        documents = self._require_documents()
+        documents = self._require_transactional_documents()
         unfinished = await documents.unfinished_documents()
         resumed = 0
         for document in unfinished:
             if document.id in self._document_tasks:
                 continue
             if document.status == "processing":
-                await documents.update_document_status(
-                    document.id,
-                    "failed",
-                    error=(
-                        "Processing was interrupted by a restart; "
-                        "re-upload the document to retry."
-                    ),
-                )
+                async with documents.document_transaction():
+                    current = await documents.get_document(document.id)
+                    if current is not None and current.status == "processing":
+                        await documents.update_document_status(
+                            document.id,
+                            "failed",
+                            error=(
+                                "Processing was interrupted by a restart; "
+                                "re-upload the document to retry."
+                            ),
+                        )
                 continue
             staged = _StagedDocument(
                 scope=document.scope,
@@ -681,7 +699,7 @@ class MarmaEngine:
         source_uri: str | None,
         effective_at: datetime | None,
     ) -> _StagedDocument:
-        documents = self._require_documents()
+        documents = self._require_transactional_documents()
         if (text is None) == (pdf is None):
             raise ValueError("Provide either document text or PDF bytes.")
         clean_title = title.strip()
@@ -689,7 +707,7 @@ class MarmaEngine:
             raise ValueError("Document title is required.")
         key = slugify(document_key) if document_key else slugify(clean_title)
         if pdf is not None:
-            drafts = await asyncio.to_thread(chunk_pdf, pdf)
+            drafts = await chunk_pdf(pdf)
             self._check_pdf_extraction_budget(clean_title, kind, drafts)
         else:
             normalized = normalize_document_text(text or "")
@@ -718,6 +736,7 @@ class MarmaEngine:
                 ordinal=ordinal,
                 text=draft.text,
                 section=draft.section,
+                page=draft.page,
             )
             for ordinal, draft in enumerate(drafts)
         ]
@@ -748,7 +767,7 @@ class MarmaEngine:
             )
 
     async def _process_document(self, staged: _StagedDocument) -> DocumentIngestResult:
-        documents = self._require_documents()
+        documents = self._require_transactional_documents()
         scope = staged.scope
         document = staged.document
         now = self._clock()
@@ -768,7 +787,11 @@ class MarmaEngine:
             document.title,
             stats.chunks_total,
         )
-        await documents.update_document_status(document.id, "processing")
+        async with documents.document_transaction():
+            current = await documents.get_document(document.id)
+            if current is None or current.status != "pending":
+                return result
+            await documents.update_document_status(document.id, "processing")
         try:
             await self._ensure_document_processing(document.id)
             compiled: list[tuple[ProcedureCandidate, DocumentChunk]] = []
@@ -806,6 +829,8 @@ class MarmaEngine:
 
             result.status = "ingested" if compiled else "empty"
 
+            pending_with_evidence: list[tuple[PendingCandidate, MemoryEvidence, str | None]] = []
+            decisions: dict[int, ReconciliationDecision] = {}
             if compiled:
                 await self._ensure_document_processing(document.id)
                 allowed = _allowlist(ALLOWED_TAGS)
@@ -835,9 +860,6 @@ class MarmaEngine:
                         f"Document used {stats.total_tokens:,} tokens, exceeding its "
                         f"configured limit of {self._document_token_limit:,}."
                     )
-                pending_with_evidence: list[
-                    tuple[PendingCandidate, MemoryEvidence, str | None]
-                ] = []
                 for index, ((procedure, chunk), embedding) in enumerate(
                     zip(compiled, embeddings, strict=True)
                 ):
@@ -854,7 +876,12 @@ class MarmaEngine:
                         document_id=document.id,
                         chunk_id=chunk.id,
                         quote=procedure.quote,
-                        section=procedure.section or chunk.section,
+                        section=(
+                            chunk.section
+                            if chunk.page is not None
+                            else procedure.section or chunk.section
+                        ),
+                        page=chunk.page,
                         document_title=document.title,
                         created_at=now,
                     )
@@ -870,15 +897,15 @@ class MarmaEngine:
                 to_reconcile = [
                     pending for pending, _, _ in pending_with_evidence if pending.neighbors
                 ]
-                decisions: dict[int, ReconciliationDecision] = {}
                 for start in range(0, len(to_reconcile), DOCUMENT_RECONCILIATION_BATCH_SIZE):
                     batch = to_reconcile[
                         start : start + DOCUMENT_RECONCILIATION_BATCH_SIZE
                     ]
                     decisions.update(await decide_actions(meter, batch))
-                memory_result = IngestResult()
+            memory_result = IngestResult()
+            async with documents.document_transaction():
+                await self._ensure_document_processing(document.id)
                 for pending, evidence, rule_key in pending_with_evidence:
-                    await self._ensure_document_processing(document.id)
                     decision = validate_decision(decisions.get(pending.index), pending)
                     if decision.action == ReconciliationAction.UPDATE:
                         decision = decision.model_copy(
@@ -889,7 +916,6 @@ class MarmaEngine:
                         if target is not None and not await documents.list_evidence(
                             [target.id], active_only=False
                         ):
-                            await self._ensure_document_processing(document.id)
                             await documents.attach_evidence(
                                 MemoryEvidence(
                                     memory_id=target.id,
@@ -907,13 +933,14 @@ class MarmaEngine:
                         rule_key=rule_key,
                     )
                     if memory_id is not None:
-                        await self._ensure_document_processing(document.id)
                         await documents.attach_evidence(
                             evidence.model_copy(update={"memory_id": memory_id})
                         )
-                result.created.extend(memory_result.added)
-                result.unchanged.extend(memory_result.unchanged)
-                result.superseded.extend(memory_result.superseded)
+                stats.duration_seconds = round(time.perf_counter() - started, 3)
+                await documents.update_document_status(document.id, "ready", stats=stats)
+            result.created.extend(memory_result.added)
+            result.unchanged.extend(memory_result.unchanged)
+            result.superseded.extend(memory_result.superseded)
 
         except _DocumentAborted:
             logger.info(
@@ -940,9 +967,7 @@ class MarmaEngine:
                 error,
             )
             raise
-        stats.duration_seconds = round(time.perf_counter() - started, 3)
         result.stats = stats
-        await documents.update_document_status(document.id, "ready", stats=stats)
         logger.info(
             "Processed document %s: %d/%d chunks, %d procedures, %d LLM calls, "
             "%d tokens (%d prompt, %d completion), %d embedding calls (%d texts) "
@@ -1021,7 +1046,7 @@ class MarmaEngine:
     async def forget_document(
         self, scope: Scope, document_id: str
     ) -> DocumentForgetResult:
-        documents = self._require_documents()
+        documents = self._require_transactional_documents()
         document = await documents.get_document(document_id)
         if document is None or document.scope != scope:
             return DocumentForgetResult(document_id=document_id)
@@ -1034,21 +1059,26 @@ class MarmaEngine:
                 pass
             except Exception:
                 pass
-        affected_ids, evidence_removed = await documents.delete_document_evidence(document_id)
-        memories_deleted = 0
-        for memory_id in affected_ids:
-            remaining = await documents.list_evidence([memory_id], active_only=True)
-            if remaining:
-                continue
-            record = await self._store.get(memory_id)
-            if record is None:
-                continue
-            await self._store.delete([memory_id])
-            memories_deleted += 1
-        await documents.delete_document(document_id)
+        async with documents.document_transaction():
+            document = await documents.get_document(document_id)
+            if document is None or document.scope != scope:
+                return DocumentForgetResult(document_id=document_id)
+            affected_ids, evidence_removed = await documents.delete_document_evidence(document_id)
+            memory_ids_to_delete: list[str] = []
+            for memory_id in affected_ids:
+                remaining = await documents.list_evidence([memory_id], active_only=True)
+                if remaining:
+                    continue
+                record = await self._store.get(memory_id)
+                if record is None:
+                    continue
+                memory_ids_to_delete.append(memory_id)
+            if memory_ids_to_delete:
+                await self._store.delete(memory_ids_to_delete)
+            await documents.delete_document(document_id)
         return DocumentForgetResult(
             document_id=document_id,
-            memories_deleted=memories_deleted,
+            memories_deleted=len(memory_ids_to_delete),
             evidence_removed=evidence_removed,
         )
 

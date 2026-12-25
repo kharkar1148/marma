@@ -41,7 +41,7 @@ from marma import (
     format_recall,
 )
 from marma.document_files import MAX_PDF_BYTES, read_document_file
-from marma.errors import DocumentTokenLimitExceeded
+from marma.errors import DocumentTokenLimitExceeded, PDFWorkersBusy
 from marma.stores.orm import MemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -436,6 +436,11 @@ def http_error(error: HTTPException) -> Any:
 @app.errorhandler(DocumentTokenLimitExceeded)
 def invalid_input(error: ValueError | DocumentTokenLimitExceeded) -> Any:
     return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(PDFWorkersBusy)
+def pdf_workers_busy(error: PDFWorkersBusy) -> Any:
+    return jsonify(error=str(error)), 503
 
 
 @app.errorhandler(Exception)

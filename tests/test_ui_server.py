@@ -12,7 +12,7 @@ from tests.fakes import FakeEmbedder, FakeLLM, make_pdf
 
 
 def test_memories_api_filters_and_deletes_only_in_selected_scope(
-    tmp_path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MARMA_UI_DB", str(tmp_path / "ui.db"))
     monkeypatch.setenv("MARMA_API_KEY", "test-key")
@@ -46,10 +46,14 @@ def test_memories_api_filters_and_deletes_only_in_selected_scope(
     server.run(server.engine._store.add(other_record, vector))
 
     client = server.app.test_client()
-    csrf_token = client.get("/api/config").json["csrf_token"]
+    config = client.get("/api/config").json
+    assert config is not None
+    csrf_token = config["csrf_token"]
     query = "tenant_id=tenant&app_id=selected&namespace=support"
     listed = client.get(f"/api/memories?{query}")
-    assert [row["id"] for row in listed.json] == [selected_record.id]
+    rows = listed.json
+    assert rows is not None
+    assert [row["id"] for row in rows] == [selected_record.id]
 
     deleted = client.post(
         "/api/memories/delete",
@@ -62,7 +66,7 @@ def test_memories_api_filters_and_deletes_only_in_selected_scope(
     server.run(server.engine.close())
 
 
-def test_documents_ask_clamps_limit_to_25(tmp_path, monkeypatch) -> None:
+def test_documents_ask_clamps_limit_to_25(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
     monkeypatch.setenv("MARMA_UI_DB", str(tmp_path / "ui.db"))
@@ -87,15 +91,17 @@ def test_documents_ask_clamps_limit_to_25(tmp_path, monkeypatch) -> None:
     )
     assert denied_upload.status_code == 403
 
-    csrf_token = client.get("/api/config").json["csrf_token"]
+    config = client.get("/api/config").json
+    assert config is not None
+    csrf_token = config["csrf_token"]
     response = client.post(
         "/api/documents/ask",
         json={"question": "refund policy?", "limit": 1000},
         headers={"X-CSRF-Token": csrf_token},
     )
     assert response.status_code == 200
-    assert recall.await_args.kwargs["limit"] == 100
-    assert advise.await_args.kwargs["limit"] == 25
+    assert recall.await_args is not None and recall.await_args.kwargs["limit"] == 100
+    assert advise.await_args is not None and advise.await_args.kwargs["limit"] == 25
     server.run(server.engine.close())
 
 

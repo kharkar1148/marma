@@ -2,11 +2,13 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 
 import pytest
 from pydantic import BaseModel
 
-from marma.document_files import MAX_PDF_BYTES, MAX_PDF_PAGES, MAX_PDF_TEXT_CHARS
+from marma import document_files
+from marma._pdf_worker import MAX_PDF_BYTES, MAX_PDF_PAGES, MAX_PDF_TEXT_CHARS
 from marma.documents import (
     ChunkDraft,
     CompiledProcedures,
@@ -16,7 +18,7 @@ from marma.documents import (
     normalize_document_text,
 )
 from marma.engine import MarmaEngine, _MeteredLLM
-from marma.errors import DocumentTokenLimitExceeded
+from marma.errors import DocumentTokenLimitExceeded, PDFWorkersBusy
 from marma.formatting import format_recall
 from marma.models import (
     DocumentChunk,
@@ -32,6 +34,7 @@ from marma.models import (
     WisdomCandidate,
     WisdomRecord,
 )
+from marma.protocols import DocumentStore, LLMProvider, MemoryStore
 from marma.reconciliation import (
     ExtractionCandidate,
     ExtractionResult,
@@ -103,7 +106,8 @@ async def test_metered_llm_passes_a_per_call_completion_limit() -> None:
     )
 
     assert len(llm.completion_limits) == 1
-    assert 1 <= llm.completion_limits[0] <= 8192
+    completion_limit = llm.completion_limits[0]
+    assert completion_limit is not None and 1 <= completion_limit <= 8192
     assert 0 < stats.total_tokens <= 100_000
 
 
@@ -176,7 +180,7 @@ def noop(target_id: str) -> ReconciliationPlan:
 
 def make_engine(
     *,
-    llm: SequenceLLM,
+    llm: LLMProvider,
     mapping: Mapping[str, int],
     store: InMemoryStore | None = None,
 ) -> MarmaEngine:
@@ -268,28 +272,137 @@ async def test_compile_chunk_validates_quotes_and_normalizes_whitespace() -> Non
 # --- document ingestion ----------------------------------------------------
 
 
-async def test_ingest_pdf_keeps_page_numbers_and_cites_the_source() -> None:
+async def test_ingest_pdf_keeps_page_numbers_and_cites_the_source(store: MemoryStore) -> None:
     quote = "# Refunds over $500 require manager approval."
     llm = FakeLLM(
         compiled=compiled(
-            procedure(trigger="refund over $500", lesson="get manager approval", quote=quote)
+            procedure(
+                trigger="refund over $500",
+                lesson="get manager approval",
+                quote=quote,
+                section="Page 99",
+            )
         )
     )
     engine = MarmaEngine(
-        store=InMemoryStore(),
+        store=store,
         llm=llm,
-        embedder=FakeEmbedder({"refund over $500": [1.0, 0.0, 0.0]}),
+        embedder=FakeEmbedder({"refund over $500": [1.0, 0.0]}),
     )
     try:
         result = await engine.ingest_document(SCOPE, title="Refunds", pdf=make_pdf("", quote))
         chunks = await engine.list_document_chunks(SCOPE, result.document_id)
-        assert [(chunk.section, chunk.text) for chunk in chunks] == [("Page 2", quote)]
-        evidence = await engine._require_documents().list_evidence(result.created)
+        assert [(chunk.page, chunk.section, chunk.text) for chunk in chunks] == [
+            (2, "Page 2", quote)
+        ]
+        assert isinstance(store, DocumentStore)
+        evidence = await store.list_evidence(result.created)
         assert len(evidence) == 1
         assert evidence[0].section == "Page 2"
+        assert evidence[0].page == 2
         assert evidence[0].quote == quote
     finally:
         await engine.close()
+
+
+async def test_failed_import_rolls_back_memories_evidence_and_supersession(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(store, DocumentStore)
+    old_rule = WisdomRecord(
+        scope=SCOPE,
+        trigger_condition="refund",
+        lesson="Ask a manager.",
+        salience=0.8,
+        horizon=Horizon.LONG_TERM,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+    await store.add(old_rule, [1.0, 0.0])
+    refund_rule = "Refunds require written approval."
+    transfer_rule = "Transfers require approval from two staff members."
+    llm = FakeLLM(
+        compiled=compiled(
+            procedure(trigger="refund", lesson=refund_rule, quote=refund_rule),
+            procedure(trigger="transfer", lesson=transfer_rule, quote=transfer_rule),
+        ),
+        plan=ReconciliationPlan(
+            decisions=[
+                ReconciliationDecision(
+                    candidate_index=0,
+                    action=ReconciliationAction.SUPERSEDE,
+                    target_id=old_rule.id,
+                )
+            ]
+        ),
+    )
+    engine = MarmaEngine(
+        store=store,
+        llm=llm,
+        embedder=FakeEmbedder({"refund": [1.0, 0.0], "transfer": [0.0, 1.0]}),
+        clock=lambda: NOW,
+    )
+    attach_evidence = store.attach_evidence
+    written: list[str] = []
+
+    async def fail_on_second_evidence(evidence: MemoryEvidence) -> None:
+        await attach_evidence(evidence)
+        written.append(evidence.memory_id)
+        if len(written) == 2:
+            raise OSError("simulated evidence write failure")
+
+    monkeypatch.setattr(store, "attach_evidence", fail_on_second_evidence)
+    with pytest.raises(OSError, match="simulated evidence write failure"):
+        await engine.ingest_document(
+            SCOPE, title="Private policy", pdf=make_pdf(f"{refund_rule} {transfer_rule}")
+        )
+
+    assert len(written) == 2
+    (document,) = await engine.list_documents(SCOPE)
+    assert document.status == "failed"
+    assert await store.list_evidence(written, active_only=False) == []
+    assert await store.get(old_rule.id) == old_rule
+    assert await store.scan(SCOPE, list(MemoryStatus)) == [(old_rule, [1.0, 0.0])]
+    assert await store.text_search(SCOPE, "transfers", 10) == []
+    assert [hit.record.id for hit in await engine.recall(SCOPE, "refund")] == [old_rule.id]
+
+    forgotten = await engine.forget_document(SCOPE, document.document_id)
+    assert forgotten.memories_deleted == forgotten.evidence_removed == 0
+    assert await engine.list_documents(SCOPE) == []
+    assert await store.list_active(SCOPE) == [old_rule]
+
+
+async def test_forget_document_can_retry_after_a_write_failure(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(store, DocumentStore)
+    rule = "Refunds require manager approval."
+    engine = MarmaEngine(
+        store=store,
+        llm=FakeLLM(compiled=compiled(procedure(trigger="refund", lesson=rule, quote=rule))),
+        embedder=FakeEmbedder({"refund": [1.0, 0.0]}),
+    )
+    result = await engine.ingest_document(SCOPE, title="Policy", text=rule)
+    delete_document = store.delete_document
+
+    async def fail_after_deleting_source(document_id: str) -> None:
+        await delete_document(document_id)
+        raise OSError("simulated document deletion failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "delete_document", fail_after_deleting_source)
+        with pytest.raises(OSError, match="simulated document deletion failure"):
+            await engine.forget_document(SCOPE, result.document_id)
+
+    assert await engine.get_document(SCOPE, result.document_id) is not None
+    assert await engine.list_document_chunks(SCOPE, result.document_id)
+    assert len(await store.list_evidence(result.created)) == 1
+    assert [hit.record.id for hit in await engine.recall(SCOPE, "refund")] == result.created
+
+    forgotten = await engine.forget_document(SCOPE, result.document_id)
+    assert forgotten.memories_deleted == forgotten.evidence_removed == 1
+    assert await engine.recall(SCOPE, "refund") == []
+    assert await engine.get_document(SCOPE, result.document_id) is None
 
 
 @pytest.mark.parametrize(
@@ -314,6 +427,56 @@ async def test_invalid_pdf_is_rejected_before_provider_calls(pdf: bytes, error: 
         assert await engine.list_documents(SCOPE) == []
     finally:
         await engine.close()
+
+
+async def test_pdf_worker_timeout_does_not_store_source_or_call_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_worker = tmp_path / "slow_worker.py"
+    slow_worker.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(document_files, "_PDF_WORKER", slow_worker)
+    monkeypatch.setattr(document_files, "PDF_WORKER_TIMEOUT", 0.25)
+    llm = FakeLLM()
+    engine = MarmaEngine(store=InMemoryStore(), llm=llm, embedder=FakeEmbedder({}))
+    try:
+        with pytest.raises(ValueError, match="PDF extraction timed out"):
+            await engine.schedule_document(SCOPE, title="Policy", pdf=make_pdf("Policy"))
+        assert await engine.list_documents(SCOPE) == []
+        assert llm.calls == []
+    finally:
+        await engine.close()
+
+
+async def test_cancelled_pdf_keeps_worker_slot_until_extraction_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    starting = asyncio.Queue[None]()
+    release = Event()
+
+    def blocked_worker(data: bytes) -> list[str]:
+        loop.call_soon_threadsafe(starting.put_nowait, None)
+        assert release.wait(timeout=5)
+        return ["Policy"]
+
+    monkeypatch.setattr(document_files, "_extract_pdf_pages", blocked_worker)
+    data = make_pdf("Policy")
+    tasks = [
+        asyncio.create_task(document_files.chunk_pdf(data))
+        for _ in range(document_files.MAX_PDF_WORKERS)
+    ]
+    try:
+        for _ in tasks:
+            await asyncio.wait_for(starting.get(), timeout=5)
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        with pytest.raises(PDFWorkersBusy):
+            await document_files.chunk_pdf(data)
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    assert tasks[-1].result() == [ChunkDraft(text="Policy", section="Page 1", page=1)]
 
 
 async def test_pdf_preflight_checks_all_chunks_before_scheduling() -> None:
@@ -777,7 +940,8 @@ async def test_independent_source_reconciles_similar_rules_without_retiring_omis
     assert second.unchanged == [old_a]
     assert second.superseded == [old_b]
     assert second.stats is not None and second.stats.llm_calls == 2
-    assert (await engine._store.get(old_c)).status == MemoryStatus.ACTIVE
+    old_record = await engine._store.get(old_c)
+    assert old_record is not None and old_record.status == MemoryStatus.ACTIVE
     assert len(await engine.list_documents(SCOPE)) == 2
     active_a_evidence = await engine._require_documents().list_evidence([old_a])
     assert {item.document_id for item in active_a_evidence} == {

@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from marma.document_files import DOCUMENT_SUFFIXES, read_document_file
 from marma.embedders import HashingEmbedder
 from marma.engine import MarmaEngine
-from marma.errors import ConfigurationError, DocumentTokenLimitExceeded, MarmaError
+from marma.errors import ConfigurationError, DocumentTokenLimitExceeded, MarmaError, PDFWorkersBusy
 from marma.factory import create_engine
 from marma.formatting import format_recall, format_trigger
 from marma.models import DocumentKind, DocumentProcessingStats, Scope
@@ -321,29 +321,18 @@ def _admin_engine(db: Path) -> MarmaEngine:
     )
 
 
-def _document_files(raw_inputs: Sequence[str]) -> list[tuple[Path, str]]:
-    files: list[tuple[Path, str]] = []
+def _document_files(raw_inputs: Sequence[str]) -> list[Path]:
+    files: list[Path] = []
     for raw in raw_inputs:
         path = Path(raw).expanduser()
-        if path.is_dir():
-            for candidate in sorted(path.rglob("*")):
-                if not candidate.is_file():
-                    continue
-                if candidate.suffix.lower() not in DOCUMENT_SUFFIXES:
-                    continue
-                relative = candidate.relative_to(path).with_suffix("").as_posix()
-                files.append((candidate, relative.replace("/", "-")))
-        elif path.is_file():
-            if path.suffix.lower() not in DOCUMENT_SUFFIXES:
-                raise ConfigurationError(
-                    f"Unsupported document type {path.suffix!r}. "
-                    "Supported formats are .md, .markdown, .txt, and .pdf."
-                )
-            files.append((path, path.stem))
-        else:
-            raise ConfigurationError(f"Document path not found: {raw}")
-    if not files:
-        raise ConfigurationError("No Markdown, text, or PDF files found.")
+        if not path.is_file():
+            raise ConfigurationError(f"Expected a document file at {raw!r}.")
+        if path.suffix.lower() not in DOCUMENT_SUFFIXES:
+            raise ConfigurationError(
+                f"Unsupported document type {path.suffix!r}. "
+                "Supported formats are .md, .markdown, .txt, and .pdf."
+            )
+        files.append(path)
     return files
 
 
@@ -359,9 +348,9 @@ async def cmd_docs_add(args: argparse.Namespace) -> int:
     )
     kind = DocumentKind(args.kind)
     try:
-        for path, default_key in files:
+        for path in files:
             title = args.title if args.title else path.stem.replace("-", " ").replace("_", " ")
-            key = args.key or default_key
+            key = args.key or path.stem
             try:
                 with path.open("rb") as stream:
                     content = read_document_file(stream, path.name)
@@ -375,7 +364,7 @@ async def cmd_docs_add(args: argparse.Namespace) -> int:
                     source_uri=str(path),
                     effective_at=effective_at,
                 )
-            except (OSError, ValueError, DocumentTokenLimitExceeded) as exc:
+            except (OSError, ValueError, DocumentTokenLimitExceeded, PDFWorkersBusy) as exc:
                 raise ConfigurationError(f"{path}: {exc}") from exc
             print(
                 f"{path}: {result.status} {result.document_key} "
@@ -528,8 +517,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     docs_subparsers = docs_parser.add_subparsers(dest="docs_command", required=True)
 
-    add_parser = docs_subparsers.add_parser("add", help="Ingest a file or folder as a document")
-    add_parser.add_argument("paths", nargs="+", help="Markdown, text, or PDF files or folders")
+    add_parser = docs_subparsers.add_parser("add", help="Ingest document files")
+    add_parser.add_argument("paths", nargs="+", help="paths to Markdown, text, or PDF files")
     add_parser.add_argument("--db", help="database path")
     add_parser.add_argument("--title", help="document title (single document only)")
     add_parser.add_argument(

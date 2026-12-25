@@ -34,6 +34,7 @@ _SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
 class ChunkDraft:
     text: str
     section: str | None = None
+    page: int | None = None
 
 
 class ProcedureCandidate(BaseModel):

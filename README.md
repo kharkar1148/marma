@@ -127,7 +127,8 @@ specific memory that supports it.
 
 Ingest an SOP, policy, or note to extract procedures with source citations. Sources
 are stored independently, and their text is retained for citations. The CLI and local demo
-accept `.md`, `.markdown`, `.txt`, and PDFs with embedded text.
+accept `.md`, `.markdown`, `.txt`, and PDFs with embedded text. Pass each file path
+explicitly to `marma docs add`.
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
@@ -149,10 +150,11 @@ hits = await engine.recall(scope, "customer wants a refund")
 print(format_recall(hits))  # includes <source ...> citations with quote/section
 ```
 
-PDF text is extracted locally and stored in chunks labeled by page. PDFs are limited to
-10 MiB, 50 pages, and 100,000 extracted characters. Marma checks the full PDF extraction
-against `MARMA_DOCUMENT_TOKEN_LIMIT` before making any provider calls. Export the relevant
-pages if a PDF exceeds a limit. Run OCR first for scanned documents.
+PDF text is extracted in a local subprocess and stored in chunks labeled by page. PDF
+uploads require a POSIX host and are limited to 10 MiB, 50 pages, and 100,000 extracted
+characters. Marma checks the extracted text against `MARMA_DOCUMENT_TOKEN_LIMIT` before
+sending any chunks to the configured provider. Export the relevant pages if a PDF exceeds
+a limit. Run OCR first for scanned documents.
 
 Use `schedule_document(...)` to run provider calls in the background and poll the document
 status. See the [adoption guide](docs/adopting-marma.md) for Python PDF uploads and usage stats.
@@ -301,7 +303,9 @@ Pass `llm=` or `embedder=` to use your own provider implementation. Any object w
 
 `MarmaEngine` accepts a `MemoryStore` implementation. `create_engine()` currently creates
 the built-in SQLite store; custom backends can be wired in when constructing the engine.
-Document ingestion also requires a store that implements `DocumentStore`.
+Document ingestion and removal require a single backend that implements both
+`MemoryStore` and `TransactionalDocumentStore`. Both built-in stores implement these
+interfaces.
 
 ## Evaluations
 

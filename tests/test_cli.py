@@ -261,3 +261,17 @@ def test_docs_add_rejects_unsupported_extension(
 
     assert code == 2
     assert "Unsupported document type" in capsys.readouterr().err
+
+
+def test_docs_add_rejects_directory_before_ingesting_any_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = tmp_path / "policy.md"
+    document.write_text("Refunds require approval.", encoding="utf-8")
+    db = tmp_path / "marma.db"
+
+    code = main(["docs", "add", str(document), str(tmp_path), "--db", str(db)])
+
+    assert code == 2
+    assert "Expected a document file" in capsys.readouterr().err
+    assert not db.exists()

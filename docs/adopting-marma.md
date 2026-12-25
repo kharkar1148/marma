@@ -136,9 +136,11 @@ Document processing uses a per-source token budget (`MARMA_DOCUMENT_TOKEN_LIMIT`
 
 The CLI and demo UI accept `.md`, `.markdown`, `.txt`, and `.pdf`. In Python, pass `pdf=pdf_bytes` in place of `text` to either document method. PDF text is extracted locally, and source chunks retain their original page numbers. Pages without embedded text are skipped. Image-only PDFs require OCR before upload, and encrypted PDFs require an unencrypted copy.
 
-Marma rejects PDFs larger than 10 MiB, longer than 50 pages, or containing more than 100,000 extracted characters. Before storing a PDF source or making a provider call, Marma sums the estimated extraction prompts and reserves up to 8,192 completion tokens per chunk. If the total exceeds `MARMA_DOCUMENT_TOKEN_LIMIT`, the upload is rejected. This is a conservative extraction estimate. During processing, the same budget also covers embedding and reconciliation calls, whose inputs depend on the extracted procedures. Export only the relevant pages to keep usage down. The budget applies separately to each file in a folder.
+PDF extraction requires a POSIX host. Marma runs up to two PDF workers per process and asks callers to retry when both are busy. Each worker has a 10-second wall-clock deadline, an 8-second CPU limit, and bounded output. Linux enforces a 256 MiB address-space limit. macOS samples worker memory, so use macOS PDF ingestion for trusted files. Use Linux with a resource-limited deployment for untrusted PDFs.
 
-The CLI can ingest files and folders.
+Marma rejects PDFs larger than 10 MiB, longer than 50 pages, or containing more than 100,000 extracted characters. Before storing a PDF source or making a provider call, Marma sums the estimated extraction prompts and reserves up to 8,192 completion tokens per chunk. If the total exceeds `MARMA_DOCUMENT_TOKEN_LIMIT`, the upload is rejected. This is a conservative extraction estimate. During processing, the same budget also covers embedding and reconciliation calls, whose inputs depend on the extracted procedures. Export only the relevant pages to keep usage down. The budget applies to each file individually.
+
+Pass one or more file paths explicitly to `marma docs add`.
 
 ```bash
 marma docs add refund-policy.md --key refund-policy --kind policy --title "Refund Policy"
