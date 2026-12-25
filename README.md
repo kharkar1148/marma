@@ -151,10 +151,11 @@ print(format_recall(hits))  # includes <source ...> citations with quote/section
 ```
 
 PDF text is extracted in a local subprocess and stored in chunks labeled by page. PDF
-uploads require a POSIX host and are limited to 10 MiB, 50 pages, and 100,000 extracted
-characters. Marma checks the extracted text against `MARMA_DOCUMENT_TOKEN_LIMIT` before
-sending any chunks to the configured provider. Export the relevant pages if a PDF exceeds
-a limit. Run OCR first for scanned documents.
+ingestion is supported on Linux and macOS. On Windows, run Marma in WSL or upload the
+extracted text as a `.txt` file. Uploads are limited to 10 MiB, 50 pages, and 100,000
+extracted characters. Marma checks `MARMA_DOCUMENT_TOKEN_LIMIT` before sending any chunks
+to the configured provider. Export the relevant pages if a PDF exceeds a limit. Marma
+does not perform OCR.
 
 Use `schedule_document(...)` to run provider calls in the background and poll the document
 status. See the [adoption guide](docs/adopting-marma.md) for Python PDF uploads and usage stats.
@@ -351,6 +352,10 @@ the demo UI with `make run-ui`. The `examples/ui` console is a local demo only, 
 authentication; do not use it in production or expose it to a network.
 
 ### Releases
+
+Record user-facing changes in the [changelog](CHANGELOG.md). Before tagging a release,
+run `make check` and `make eval`. Use the version's changelog entry as the GitHub release
+description and link to the comparison with the previous release tag.
 
 The package version is derived from the git tag at build time by
 [`poetry-dynamic-versioning`](https://github.com/mtkennerly/poetry-dynamic-versioning).

@@ -57,8 +57,9 @@ only save information that is useful beyond the current conversation.
 
 Use document ingestion for text-based policies, runbooks, or procedures that should be
 retrievable with source evidence. Marma extracts actionable procedures and keeps citations
-to the source text. Current document ingestion supports Markdown and plain text, not PDF or
-OCR. See the [document example](../examples/document_procedures.py).
+to the source text. Document ingestion supports Markdown, plain text, and PDFs with embedded
+text. Marma does not perform OCR. See the
+[document example](../examples/document_procedures.py).
 
 
 ## Practical guidance
